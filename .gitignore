@@ -1,0 +1,15 @@
+wasm-player/target/
+web/pkg/
+certs/*.pem
+certs-ca/
+
+# --- added for delivery/packaging: regenerable or large artefacts ---
+test-output/
+node_modules/
+cocos-demo/library/
+cocos-demo/temp/
+cocos-demo/local/
+
+# local video library for the pusher (symlink, never commit)
+media
+.DS_Store

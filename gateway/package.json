@@ -1,0 +1,9 @@
+{
+  "name": "live-stream-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "fMP4 ingest + WebSocket fan-out + QoE telemetry (zero dependencies)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test:ws": "node tools/ws-test.mjs ws://localhost:8080/ws" },
+  "engines": { "node": ">=22" }
+}

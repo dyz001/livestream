@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Stream 监控看板</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<style>
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .card .k { color: var(--muted); font-size: 12px; } .card .v { font-size: 22px; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 14px; font-size: 12px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+  th { color: var(--muted); font-weight: normal; background: #0f141a; }
+  .ok { color: var(--ok); } .bad { color: var(--err); } .warn { color: var(--warn); }
+  h2 { font-size: 14px; margin: 16px 0 8px; color: var(--muted); }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 10px; }
+  canvas.chart { width: 100%; height: 170px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .scroll { overflow-x: auto; }
+  .ev { font: 12px/1.6 ui-monospace, Consolas, monospace; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; max-height: 220px; overflow: auto; }
+</style>
+</head>
+<body>
+<header><h1>📊 Live Stream 监控看板 <small id="upd">-</small></h1><a class="btn" href="./" target="_blank">▶ 打开播放器</a></header>
+<main>
+  <div class="grid" id="cards"></div>
+  <div class="charts">
+    <canvas class="chart" id="c1"></canvas>
+    <canvas class="chart" id="c2"></canvas>
+  </div>
+  <h2>推流接入 / 转码档位（服务端）</h2>
+  <div class="scroll"><table id="ingest"></table></div>
+  <h2>在线观众 · WebSocket 发送队列 / 背压（服务端）</h2>
+  <div class="scroll"><table id="viewers"></table></div>
+  <h2>客户端 QoE（播放器每 5 秒上报）</h2>
+  <div class="scroll"><table id="qoe"></table></div>
+  <h2>事件</h2>
+  <div class="ev" id="events"></div>
+</main>
+<script>
+const NAMES = ['low 360p', 'mid 540p', 'high 720p', 'ultra 1080p'];
+const esc = (s) => String(s === null || s === undefined ? '-' : s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const f = (v, d = 0) => (v === null || v === undefined || Number.isNaN(Number(v)) ? '-' : Number(v).toFixed(d));
+function table(el, head, rows) {
+  el.innerHTML = '<tr>' + head.map((h) => '<th>' + h + '</th>').join('') + '</tr>' + (rows.length ? rows.map((r) => '<tr>' + r.map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('') : '<tr><td colspan="' + head.length + '" style="color:var(--muted)">暂无</td></tr>');
+}
+function card(k, v, cls) { return '<div class="card"><div class="k">' + k + '</div><div class="v ' + (cls || '') + '">' + v + '</div></div>'; }
+function chart(id, title, series, hist, fmtv) {
+  const c = document.getElementById(id), dpr = window.devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  const g = c.getContext('2d'); g.scale(dpr, dpr);
+  const W = c.clientWidth, H = c.clientHeight, P = 28;
+  g.fillStyle = '#8b949e'; g.font = '12px sans-serif'; g.fillText(title, 8, 16);
+  let max = 1;
+  for (const s of series) for (const h of hist) { const v = s.get(h); if (v > max) max = v; }
+  max *= 1.15;
+  g.strokeStyle = '#30363d'; g.beginPath();
+  for (let i = 0; i <= 3; i++) { const y = P + (H - P - 8) * i / 3; g.moveTo(40, y); g.lineTo(W - 8, y); g.fillText(fmtv(max * (1 - i / 3)), 2, y + 4); }
+  g.stroke();
+  series.forEach((s, si) => {
+    g.strokeStyle = s.color; g.lineWidth = 1.6; g.beginPath();
+    hist.forEach((h, i) => { const v = s.get(h) || 0; const x = 40 + (W - 48) * i / Math.max(1, hist.length - 1); const y = P + (H - P - 8) * (1 - v / max); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+    g.fillStyle = s.color; g.fillText('■ ' + s.name, g.measureText(title).width + 24 + si * 96, 16);
+  });
+}
+async function poll() {
+  try {
+    const m = await (await fetch('api/metrics', { cache: 'no-store' })).json();
+    document.getElementById('upd').textContent = '更新于 ' + new Date(m.now).toLocaleTimeString() + ' · 网关运行 ' + m.uptimeSec + 's';
+    const q = m.qoe;
+    const decCell = (s) => { const v = s.videoDecoder || '-', a = s.audioDecoder || '-'; const w = (x) => (x === 'wasm' ? '<span class="warn">wasm</span>' : esc(x)); return w(v) + ' / ' + w(a); };
+    const avg = (k) => (q.length ? q.reduce((s, x) => s + (Number(x[k]) || 0), 0) / q.length : null);
+    document.getElementById('cards').innerHTML =
+      card('在线档位', m.totals.liveTiers + ' / 3', m.totals.liveTiers === 3 ? 'ok' : 'bad') +
+      card('入流码率', f(m.totals.ingestKbps) + ' kbps') +
+      card('在线观众', m.totals.viewers) +
+      card('下行发送', f(m.totals.sendKbps) + ' kbps') +
+      card('平均 FPS', f(avg('fps'), 1)) +
+      card('平均缓冲', f(avg('bufferMs')) + ' ms') +
+      card('平均卡顿率', f((avg('stallRatio') || 0) * 100, 2) + ' %', (avg('stallRatio') || 0) > 0.02 ? 'warn' : '') +
+      card('平均 TTFF', f(avg('ttffMs')) + ' ms');
+    table(document.getElementById('ingest'), ['档位', '状态', '分辨率', '视频', '音频', '码率kbps', '分片/s', '关键帧', '分片', 'GOP缓存', '最后PTS', '最后分片前', '推流会话', '错误'],
+      m.ingest.map((t) => [esc(t.name + ' ' + t.label), t.live ? '<span class="ok">● LIVE</span>' : (t.connected ? '<span class="warn">● 等待</span>' : '<span class="bad">○ 离线</span>'), esc(t.width ? t.width + 'x' + t.height : '-'), esc(t.videoCodec), esc(t.audioCodec ? t.audioCodec + ' ' + t.audioSampleRate + '/' + t.audioChannels + 'ch' : '-'), f(t.bitrateKbps), f(t.fragPerSec, 1), t.keyframes, t.fragments, t.gopFragments + ' (' + f(t.gopDurationMs) + 'ms)', f(t.lastPtsMs / 1000, 1) + 's', t.lastFragAgoMs === null ? '-' : t.lastFragAgoMs + 'ms', t.ingestSessions, esc(t.lastError || '')]));
+    table(document.getElementById('viewers'), ['#', '会话', 'IP', '档位', '切换中', '限速', '发送kbps', '队列ms', '队列KB', 'TCP bufferedAmount', '服务端丢弃分片', '切换次数', '在线s'],
+      m.viewers.map((v) => [v.id, esc((v.sessionId || '').slice(0, 8)), esc(v.ip), NAMES[v.tier], v.pendingTier === null ? '-' : NAMES[v.pendingTier], v.throttleKbps ? '<span class="warn">' + v.throttleKbps + ' kbps</span>' : '-', v.sendKbps, '<span class="' + (v.queueMs > 1000 ? 'bad' : '') + '">' + v.queueMs + '</span>', f(v.queueBytes / 1024), f(v.bufferedAmount / 1024) + ' KB', v.dropped, v.switches, v.connectedSec]));
+    table(document.getElementById('qoe'), ['会话', '档位', '分辨率', 'FPS', 'TTFF', '缓冲ms', '延迟ms', '卡顿 次/ms/占比', '丢帧', '解码器 视频/音频', '解码P95', '音画偏移', '时钟', '吞吐kbps', '到达率', '切换↑/↓', '最近ABR原因', '错误', '上报前'],
+      q.map((s) => [esc((s.sessionId || '').slice(0, 8)), NAMES[s.tier], s.width + 'x' + s.height, f(s.fps, 1), f(s.ttffMs), f(s.bufferMs), f(s.latencyMs), s.stalls + ' / ' + f(s.stallMs) + ' / ' + f((s.stallRatio || 0) * 100, 2) + '%', s.dropped, decCell(s), f(s.decodeP95Ms, 1), f(s.avDriftMs) + ' (avg ' + f(s.avDriftAvgAbsMs) + ')', esc(s.clockMode), f(s.throughputKbps), f(s.arrivalRatio, 2), s.switchesUp + '/' + s.switchesDown, esc((s.abrReason || '').slice(0, 70)), s.errors ? '<span class="bad">' + s.errors + ' ' + esc((s.lastError || '').slice(0, 60)) + '</span>' : 0, f(s.ageMs / 1000, 0) + 's']));
+    document.getElementById('events').innerHTML = m.events.slice().reverse().map((e) => new Date(e.t).toLocaleTimeString() + '  ' + esc((e.sessionId || '').slice(0, 8)) + '  <b>' + esc(e.event) + '</b>  ' + esc(JSON.stringify(e.detail))).join('<br>') || '<span style="color:var(--muted)">暂无</span>';
+    const h = m.history;
+    chart('c1', '各档位入流码率 kbps', [
+      { name: 'low', color: '#3fb950', get: (x) => x.tierKbps[0] }, { name: 'mid', color: '#d29922', get: (x) => x.tierKbps[1] }, { name: 'high', color: '#2f81f7', get: (x) => x.tierKbps[2] }, { name: 'ultra', color: '#db61a2', get: (x) => x.tierKbps[3] }, { name: '下行发送', color: '#a371f7', get: (x) => x.sendKbps },
+    ], h, (v) => f(v));
+    chart('c2', '客户端平均缓冲 / 网关最大队列 ms', [
+      { name: '平均缓冲', color: '#3fb950', get: (x) => x.avgBufferMs }, { name: '最大发送队列', color: '#f85149', get: (x) => x.maxQueueMs },
+    ], h, (v) => f(v));
+  } catch (e) { document.getElementById('upd').textContent = '获取失败: ' + e.message; }
+}
+poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>

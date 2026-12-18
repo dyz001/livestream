@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>直播</title>
+<link rel="icon" href="data:,">
+<!-- Minimal viewer (the default page "/"): same player (player.js) as the debug page /live.html, only the basics are shown.
+     The debug controls player.js expects exist but are hidden. -->
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; font: 15px/1.4 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #stage { position: relative; flex: 1 1 auto; min-height: 0; background: #000; overflow: hidden; }
+  #video { width: 100%; height: 100%; display: block; object-fit: contain; }
+  .unmute { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); font-size: 17px; padding: 11px 22px; border-radius: 999px; border: 0; background: rgba(47,129,247,.92); color: #fff; cursor: pointer; }
+  .error { position: absolute; left: 12px; right: 12px; bottom: 80px; background: rgba(248,81,73,.9); padding: 10px; border-radius: 6px; }
+  .info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: #0d1117; border-top: 1px solid #30363d; }
+  .item { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+  .item span { color: #8b949e; font-size: 13px; }
+  .item b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  #clock { font: 700 20px ui-monospace, Menlo, Consolas, monospace; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #8b949e; display: inline-block; align-self: center; }
+  .dot.on { background: #3fb950; box-shadow: 0 0 6px #3fb950; }
+  .spacer { flex: 1 1 auto; }
+  select, button.btn { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="video"></canvas>
+  <button id="unmute" class="unmute">🔇 点击开启声音</button>
+  <div id="error" class="error" hidden></div>
+  <div id="qoe" hidden></div>
+  <div id="tierBadge" class="hidden"></div>
+</div>
+<div class="info">
+  <div class="item"><i id="liveDot" class="dot"></i><b id="liveText">连接中…</b></div>
+  <div class="item"><span>清晰度</span><b id="quality-text">-</b></div>
+  <div class="item"><span>本机时间</span><b id="clock">--:--:--</b></div>
+  <div class="item"><span>延迟</span><b id="latency">-</b></div>
+  <div class="spacer"></div>
+  <select id="quality" title="画质">
+    <option value="auto" selected>自动</option>
+    <option value="3">1080p</option>
+    <option value="2">720p</option>
+    <option value="1">540p</option>
+    <option value="0">360p</option>
+  </select>
+  <button id="muteBtn" class="btn">🔊 声音</button>
+  <button id="fsBtn" class="btn">⛶ 全屏</button>
+</div>
+<!-- debug-only controls used by player.js -->
+<div class="hidden">
+  <span id="status"></span><select id="decoder"><option value="auto">auto</option><option value="wasm">wasm</option></select>
+  <select id="net"><option value="0">0</option></select><button id="qoeToggle"></button><div id="log"></div>
+</div>
+<script type="module" src="player.js"></script>
+<script type="module">
+  const NAMES = ['360p', '540p', '720p', '1080p'];
+  const $ = (id) => document.getElementById(id);
+  const p2 = (n) => String(n).padStart(2, '0');
+  function tickClock() {
+    const d = new Date();
+    $('clock').textContent = p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+    setTimeout(tickClock, 1000 - d.getMilliseconds() + 2);
+  }
+  tickClock();
+  setInterval(() => {
+    const L = window.__live; if (!L) return;
+    const s = L.st, live = s.ws === 'open' && s.firstFrameAt !== null;
+    $('liveDot').classList.toggle('on', live);
+    $('liveText').textContent = live ? '直播中' : s.ws === 'open' ? '缓冲中…' : '连接中…';
+    const auto = $('quality').value === 'auto';
+    $('quality-text').textContent = s.tier === null ? '-' : NAMES[s.tier] + (auto ? ' (自动)' : '');
+    // gateway -> screen + (mux -> gateway): what the player can measure; the push side adds a little on top
+    const lat = Number.isFinite(s.latencyMs) ? s.latencyMs + (s.ingestLagMs || 0) : NaN;
+    $('latency').textContent = Number.isFinite(lat) ? (lat / 1000).toFixed(2) + ' s' : '-';
+  }, 500);
+</script>
+</body>
+</html>

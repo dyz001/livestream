@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Live Stream · Rust WASM + WebGL 播放器</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>🎬 Live Stream <small>OBS → fMP4 → WebSocket → Rust/WASM → WebCodecs | WASM 软解 → WebGL + AudioWorklet</small></h1>
+  <span><a class="btn" href="./">📺 简洁页</a> <a class="btn" href="monitor.html" target="_blank">📊 监控看板</a></span>
+</header>
+<main>
+  <div id="stage">
+    <canvas id="video"></canvas>
+    <div id="tierBadge" class="badge">-</div>
+    <button id="unmute" class="unmute">🔇 点击开启声音</button>
+    <div id="qoe" class="qoe" hidden></div>
+    <div id="error" class="error" hidden></div>
+  </div>
+  <div class="bar">
+    <span id="status" class="status">连接中…</span>
+    <label>画质
+      <select id="quality">
+        <option value="auto" selected>自动 (ABR)</option>
+        <option value="3">超清 1080p · 4.5M</option>
+        <option value="2">高清 720p · 2.5M</option>
+        <option value="1">标清 540p · 1.2M</option>
+        <option value="0">低清 360p · 0.6M</option>
+      </select>
+    </label>
+    <label>解码模式
+      <select id="decoder">
+        <option value="auto" selected>Auto (WebCodecs优先)</option>
+        <option value="wasm">WASM 软解 (强制)</option>
+      </select>
+    </label>
+    <label>弱网模拟
+      <select id="net">
+        <option value="0" selected>关闭</option>
+        <option value="3000">3 Mbps</option>
+        <option value="1600">1.6 Mbps (高清带不动)</option>
+        <option value="1000">1 Mbps (标清带不动)</option>
+        <option value="500">500 kbps (极弱)</option>
+      </select>
+    </label>
+    <button id="muteBtn" class="btn">🔊 声音</button>
+    <button id="qoeToggle" class="btn">📈 QoE</button>
+    <button id="fsBtn" class="btn">⛶ 全屏</button>
+  </div>
+  <section class="logwrap">
+    <h3>播放事件</h3>
+    <div id="log" class="log"></div>
+  </section>
+</main>
+<script type="module" src="player.js"></script>
+</body>
+</html>
