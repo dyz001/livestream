@@ -13,3 +13,14 @@ cocos-demo/local/
 # local video library for the pusher (symlink, never commit)
 media
 .DS_Store
+
+# deployment / ops material: kept locally, not published
+certs/
+deploy/
+cocos-demo/
+tools/
+docker-compose.yml
+.dockerignore
+**/.dockerignore
+**/Dockerfile
+.env
