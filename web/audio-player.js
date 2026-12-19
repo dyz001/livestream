@@ -178,7 +178,7 @@ export class AudioPlayer {
 
   /** Must be called synchronously inside a user-gesture handler. */
   unmute() {
-    if (!this.supported || !this.ctx) return Promise.resolve(false);
+    if (!this.supported || !this.ctx || !this.node) return Promise.reject(new Error('audio not ready'));
     this.muted = false;
     const p = this.ctx.resume();
     return p.then(() => {
@@ -194,6 +194,26 @@ export class AudioPlayer {
   mute() {
     this.muted = true; this.started = false;
     if (this.node) this.node.port.postMessage({ type: 'stop' });
+  }
+
+  /** Page went to the background: stop output and release the audio session. */
+  suspend() {
+    this.mute(); this.cache = [];
+    if (this.ctx && this.ctx.state === 'running') this.ctx.suspend().catch(() => {});
+  }
+
+  /**
+   * Back from the background: iOS leaves the old AudioContext 'interrupted' (or silently dead), so build a fresh one,
+   * exactly like the first page load. It starts suspended; unmute() from a user gesture starts it.
+   */
+  async rebuild() {
+    const old = this.ctx;
+    this.mute();
+    this.ctx = null; this.node = null; this.output = 'none'; this.extraLatencyMs = 0;
+    if (old) old.close().catch(() => {});
+    const ok = await this.setup();
+    if (ok && this.speed !== 1) this.node.port.postMessage({ type: 'speed', speed: this.speed });
+    return ok;
   }
 
   /** Playback speed for gentle latency catch-up / buffer rebuild (the worklet slews it smoothly). */

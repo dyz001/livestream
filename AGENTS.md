@@ -106,5 +106,5 @@ OBS ──SRT(8890/udp) 或 RTMP(1935)──▶ MediaMTX ──RTSP(8554, 容器
 - **接入 CDN 的混合加速（设计方向，尚未实现）**：媒体分发改为 HTTP CMAF 短分片（LL-CMAF / chunked transfer，保持 33ms 片、2s GOP 对齐，使切档仍落在 IDR 边界），走 CDN 缓存抗大量并发；WebSocket 只保留信令与控制面（ABR 决策、QoE 上报、切档指令、弱网/回源兜底）。网关现有的 init + GOP 缓存可直接作为源站分片生成器。
 - 更多维度见 README.md「已知限制」。
 14. **档位数量是全链路常量**（目前 4 档，最高 1080p）：增删档需同步 `transcoder/entrypoint.sh`（split/tier_out）、`gateway/server.js` `TIERS`、`wasm-player/src/abr.rs` `TIER_KBPS`（并重编 WASM）、`web/player.js` / `LiveStreamBridge.ts` `TIER_NAMES`、`web/index.html` 与 `web/live.html` 画质选项、`web/monitor.html`。
-15. 页面：`/`（`web/index.html`）是只显示状态/清晰度/本机时钟/延迟的简洁页，`/live.html` 是带调试信息的播放器（保留，调试用；`tools/*` 测试都打开它），两者共用 `player.js`（简洁页把 player.js 需要的调试控件隐藏放着，改 player.js 的 DOM id 要同步改两页）。
+15. 页面：`/`（`web/index.html`）是只显示状态/清晰度/本机时钟/延迟的简洁页，`/live.html` 是带调试信息的播放器（保留，调试用；`tools/*` 测试都打开它），两者共用 `player.js`（简洁页把 player.js 需要的调试控件隐藏放着，改 player.js 的 DOM id 要同步改两页）。页面切到后台（`visibilitychange` hidden / `pagehide`）会断开 WS、停掉音频；回到前台重连到直播边缘、重建 AudioContext 并显示「点击开启声音」按钮（iOS 后台会中断音频，必须重新点击）。
 16. gcloud 站点有访问密码（nginx basic auth + `/ws` 用登录后下发的 cookie 校验）：测试工具用 `LIVE_AUTH=user:password node tools/...`；密码只在服务器上（`<server htpasswd file>`），不要写进仓库。

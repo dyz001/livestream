@@ -369,7 +369,30 @@ ui.decoder.addEventListener('change', () => {
 ui.net.addEventListener('change', () => worker.postMessage({ type: 'throttle', kbps: Number(ui.net.value) }));
 ui.qoeToggle.addEventListener('click', () => { ui.overlay.hidden = !ui.overlay.hidden; updateOverlay(); });
 $('fsBtn').addEventListener('click', () => { const s = $('stage'); (document.fullscreenElement ? document.exitFullscreen() : (s.requestFullscreen ? s.requestFullscreen() : Promise.resolve())).catch(() => {}); });
-document.addEventListener('visibilitychange', () => worker.postMessage({ type: 'event', event: 'visibility', detail: { hidden: document.hidden } }));
+// Background: stop the stream entirely (no data, no audio). Foreground: reconnect at the live edge with a fresh
+// AudioContext and show the sound button, because iOS blocks audio until the next user tap.
+let bgPaused = false;
+function enterBackground() {
+  if (bgPaused) return;
+  bgPaused = true;
+  worker.postMessage({ type: 'pause' });
+  audio.suspend();
+  logLine('页面进入后台: 已停止直播流', 'warn');
+}
+function leaveBackground() {
+  if (!bgPaused) return;
+  bgPaused = false;
+  worker.postMessage({ type: 'resume' });
+  if (audio.supported) ui.unmute.hidden = false; // sound needs a new tap after the system interrupted it
+  audio.rebuild().then((ok) => logLine('回到前台: 重新连接' + (ok ? ', 点击开启声音' : ''), 'ok'))
+    .catch((e) => logLine('audio rebuild failed: ' + e.message, 'warn'));
+}
+document.addEventListener('visibilitychange', () => {
+  worker.postMessage({ type: 'event', event: 'visibility', detail: { hidden: document.hidden } });
+  if (document.hidden) enterBackground(); else leaveBackground();
+});
+window.addEventListener('pagehide', enterBackground);
+window.addEventListener('pageshow', () => { if (!document.hidden) leaveBackground(); });
 
 // ------------------------------------------------------------------ start
 (() => {

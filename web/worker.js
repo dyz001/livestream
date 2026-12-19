@@ -13,6 +13,7 @@ const post = (m, transfer) => self.postMessage(m, transfer || []);
 // A/B runs under tc shaping it did not make the ABR react faster, and RTT spikes (Wi-Fi power save, busy worker)
 // would risk false downgrades.
 const syncSamples = [];          // {rtt, offset}, newest last
+let paused = false; // page in the background: no stream at all (iOS would freeze us anyway)
 let pingTimer = 0, pingCount = 0, minRtt = Infinity, rttInflation = 0;
 function sendPing() { send({ type: 'ping', t: nowAbs() }); pingCount++; }
 function onPong(j) {
@@ -117,6 +118,15 @@ self.onmessage = async (e) => {
       case 'event':
         event(m.event, m.detail);
         break;
+      case 'pause':
+        paused = true;
+        if (ws) ws.close(); // onclose sees `paused`: no reconnect
+        break;
+      case 'resume':
+        if (!paused) break;
+        paused = false;
+        if (player && !ws) { reconnectDelay = 500; connect(); }
+        break;
       default: break;
     }
   } catch (err) {
@@ -125,6 +135,7 @@ self.onmessage = async (e) => {
 };
 
 function connect() {
+  if (paused || ws) return;
   const url = cfg.url + (cfg.url.indexOf('?') >= 0 ? '&' : '?') + 'tier=' + player.current_tier();
   const t0 = nowAbs();
   ws = new WebSocket(url);
@@ -142,6 +153,11 @@ function connect() {
   ws.onclose = () => {
     ws = null;
     clearInterval(pingTimer);
+    if (paused) {
+      post({ type: 'status', ws: 'paused' });
+      post({ type: 'reset', reason: 'paused (background)' });
+      return;
+    }
     post({ type: 'status', ws: 'closed' });
     post({ type: 'reset', reason: 'reconnect' });
     player.qoe_reconnect();

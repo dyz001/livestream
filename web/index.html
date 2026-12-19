@@ -72,7 +72,7 @@
     const L = window.__live; if (!L) return;
     const s = L.st, live = s.ws === 'open' && s.firstFrameAt !== null;
     $('liveDot').classList.toggle('on', live);
-    $('liveText').textContent = live ? '直播中' : s.ws === 'open' ? '缓冲中…' : '连接中…';
+    $('liveText').textContent = live ? '直播中' : s.ws === 'open' ? '缓冲中…' : s.ws === 'paused' ? '已暂停' : '连接中…';
     const auto = $('quality').value === 'auto';
     $('quality-text').textContent = s.tier === null ? '-' : NAMES[s.tier] + (auto ? ' (自动)' : '');
     // gateway -> screen + (mux -> gateway): what the player can measure; the push side adds a little on top
