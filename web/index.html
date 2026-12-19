@@ -87,7 +87,9 @@
     try {
       const r = await (await fetch('api/channels', { cache: 'no-store' })).json();
       const cur = (window.__live && window.__live.st.channel) || new URLSearchParams(location.search).get('ch') || r.default;
-      $('channels').innerHTML = r.channels.map((c) => {
+      const shown = r.channels.filter((c) => c.live || c.source || c.name === cur); // hide channels nobody publishes
+      $('channels').classList.toggle('hidden', shown.length < 2);
+      $('channels').innerHTML = shown.map((c) => {
         const u = new URL(location.href); u.searchParams.set('ch', c.name);
         // live = being transcoded (someone watches); source only = published, transcoding starts when opened
         const res = c.live ? (c.height ? c.height + 'p' : 'live') : c.source ? '待机' : '离线';

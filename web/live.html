@@ -66,7 +66,7 @@
     try {
       const r = await (await fetch('api/channels', { cache: 'no-store' })).json();
       const cur = (window.__live && window.__live.st.channel) || new URLSearchParams(location.search).get('ch') || r.default;
-      sel.replaceChildren(...r.channels.map((c) => {
+      sel.replaceChildren(...r.channels.filter((c) => c.live || c.source || c.name === cur).map((c) => {
         const o = document.createElement('option');
         o.value = c.name; o.selected = c.name === cur;
         o.textContent = (c.live ? '● ' : '○ ') + c.name + ' · ' + c.title + (c.live ? ' · ' + (c.height || '?') + 'p · ' + c.fragPerSec + '片/s' : c.source ? ' · 待机(按需转码)' : ' · 离线') + ' · 👁' + c.viewers;
