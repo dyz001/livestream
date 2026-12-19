@@ -25,6 +25,14 @@ const DOWNGRADE_FLUSH_MS = Number(process.env.DOWNGRADE_FLUSH_MS || 500);
 const DEFAULT_TIER = Number(process.env.DEFAULT_TIER || 0);   // 360p: smallest cached-GOP burst on join
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');   // channel registry (names survive restarts)
 const MAX_CHANNELS = Number(process.env.MAX_CHANNELS || 64);
+// On-demand transcoding: a published channel is transcoded only while it has viewers (+ IDLE_STOP_MS after the last
+// one leaves). The transcoder supervisor follows GET /api/transcode. Published = ready path live/<ch> in mediamtx.
+const ON_DEMAND = process.env.ON_DEMAND !== '0';
+const IDLE_STOP_MS = Number(process.env.IDLE_STOP_MS || 30000);
+const MTX_API = process.env.MTX_API || 'http://mediamtx:9997';
+// CPU budget: at most this many channels transcoded at once (0 = no limit). Watched channels always run; channels only
+// kept warm by the idle window are dropped first, so switching channels never runs the old one next to the new one.
+const MAX_TRANSCODES = Number(process.env.MAX_TRANSCODES || 0);
 const startedAt = Date.now();
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -67,7 +75,7 @@ function getChannel(name, create) {
   const reg = registry.find((r) => r.name === name);
   if (!reg && !create) return null;
   if (!CH_NAME.test(name) || channels.size >= MAX_CHANNELS) return null;
-  ch = { name, title: reg ? reg.title : name, key: reg ? reg.key : null, clients: new Set(), createdAt: Date.now() };
+  ch = { name, title: reg ? reg.title : name, key: reg ? reg.key : null, clients: new Set(), createdAt: Date.now(), source: false, lastViewerAt: 0 };
   ch.tiers = makeTiers(ch);
   channels.set(name, ch);
   return ch;
@@ -88,20 +96,41 @@ function register(key, title) {
   ch.title = r.title; ch.key = r.key;
   return r;
 }
+// published sources, from the mediamtx API (polled; a failure keeps the last known state)
+async function pollSources() {
+  try {
+    const r = await fetch(MTX_API + '/v3/paths/list?itemsPerPage=1000', { signal: AbortSignal.timeout(3000) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const ready = new Set((await r.json()).items.filter((i) => i.ready && i.name.startsWith('live/')).map((i) => i.name.slice(5)));
+    for (const name of ready) getChannel(name, true);
+    for (const ch of channels.values()) ch.source = ready.has(ch.name);
+  } catch (e) { /* mediamtx not reachable (e.g. gateway run alone) */ }
+}
+setInterval(pollSources, 2000).unref(); pollSources();
+function wantedChannels(now) {
+  const pub = [...channels.values()].filter((c) => c.source);
+  if (!ON_DEMAND) return pub.map((c) => c.name);
+  for (const c of pub) if (c.clients.size) c.lastViewerAt = now;
+  const watched = pub.filter((c) => c.clients.size > 0);
+  const idle = pub.filter((c) => !c.clients.size && now - c.lastViewerAt < IDLE_STOP_MS).sort((a, b) => b.lastViewerAt - a.lastViewerAt);
+  const room = MAX_TRANSCODES > 0 ? Math.max(0, MAX_TRANSCODES - watched.length) : idle.length;
+  return [...watched, ...idle.slice(0, room)].map((c) => c.name);
+}
 const isLive = (t, now) => t.connected && now - t.lastFragAt < 3000;
 const channelLive = (ch, now) => ch.tiers.some((t) => isLive(t, now));
 /** Default channel for viewers that did not ask for one: the first live one (registered order), else the first one. */
 function defaultChannel() {
   const now = Date.now();
   const list = [...channels.values()];
-  return list.find((c) => c.key && channelLive(c, now)) || list.find((c) => channelLive(c, now)) || list[0] || getChannel('test', true);
+  return list.find((c) => c.key && channelLive(c, now)) || list.find((c) => channelLive(c, now))
+    || list.find((c) => c.key && c.source) || list.find((c) => c.source) || list[0] || getChannel('test', true);
 }
 function channelSummary(ch, now) {
   const live = ch.tiers.filter((t) => isLive(t, now));
   const top = live[live.length - 1];
   const v = top && top.info && top.info.video;
   return {
-    name: ch.name, title: ch.title, live: live.length > 0, liveTiers: live.length, viewers: ch.clients.size,
+    name: ch.name, title: ch.title, live: live.length > 0, source: ch.source, liveTiers: live.length, viewers: ch.clients.size,
     width: v ? v.width : null, height: v ? v.height : null, ingestKbps: Math.round(ch.tiers.reduce((s, t) => s + rollingRate(t.rate, now).kbps, 0)),
     fragPerSec: top ? +rollingRate(top.rate, now).perSec.toFixed(2) : 0, registered: !!ch.key,
   };
@@ -147,7 +176,7 @@ function handleIngest(req, res, tier) {
     catch (e) { tier.lastError = String(e.message || e); log('[ingest] ' + tier.name + ' parse error: ' + tier.lastError); req.destroy(); }
   });
   const done = () => {
-    if (id === tier.ingestId && tier.connected) { tier.connected = false; log('[ingest] ' + tier.name + ' disconnected'); }
+    if (id === tier.ingestId && tier.connected) { tier.connected = false; tier.gop = []; log('[ingest] ' + tier.channel.name + '/' + tier.name + ' disconnected'); }
     if (!res.writableEnded) res.end('ok');
   };
   req.on('end', done);
@@ -519,6 +548,10 @@ function handler(req, res) {
     const now = Date.now();
     return sendJson(res, 200, { default: defaultChannel().name, channels: [...channels.values()].map((c) => channelSummary(c, now)) });
   }
+  if (p === '/api/transcode') { // for the transcoder supervisor: which published channels to transcode now
+    const now = Date.now();
+    return sendJson(res, 200, { onDemand: ON_DEMAND, idleStopMs: IDLE_STOP_MS, maxTranscodes: MAX_TRANSCODES, channels: wantedChannels(now) });
+  }
   if (p === '/api/channels/register' && req.method === 'POST') {
     return readBody(req, 16 * 1024, (body) => {
       try { const m = JSON.parse(body.toString('utf8')); const r = register(m.key, m.title); sendJson(res, 200, { name: r.name, title: r.title }); }
@@ -547,6 +580,7 @@ function onUpgrade(req, socket) {
   const c = new Client(socket, req, url);
   clients.add(c);
   c.channel.clients.add(c);
+  c.channel.lastViewerAt = Date.now();
   log('[viewer ' + c.id + '] connected ' + c.ip + ' ch=' + c.channel.name + ' tier=' + c.tier);
 }
 

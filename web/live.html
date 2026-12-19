@@ -69,7 +69,7 @@
       sel.replaceChildren(...r.channels.map((c) => {
         const o = document.createElement('option');
         o.value = c.name; o.selected = c.name === cur;
-        o.textContent = (c.live ? '● ' : '○ ') + c.name + ' · ' + c.title + (c.live ? ' · ' + (c.height || '?') + 'p · ' + c.fragPerSec + '片/s' : ' · 离线') + ' · 👁' + c.viewers;
+        o.textContent = (c.live ? '● ' : '○ ') + c.name + ' · ' + c.title + (c.live ? ' · ' + (c.height || '?') + 'p · ' + c.fragPerSec + '片/s' : c.source ? ' · 待机(按需转码)' : ' · 离线') + ' · 👁' + c.viewers;
         return o;
       }));
     } catch (e) { /* keep */ }

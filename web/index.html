@@ -36,6 +36,7 @@
   .ch .top { display: flex; align-items: center; gap: 6px; font-weight: 600; }
   .ch .sub { color: #8b949e; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ch .dot { width: 7px; height: 7px; }
+  .dot.idle { background: #d29922; }
 </style>
 </head>
 <body>
@@ -88,9 +89,10 @@
       const cur = (window.__live && window.__live.st.channel) || new URLSearchParams(location.search).get('ch') || r.default;
       $('channels').innerHTML = r.channels.map((c) => {
         const u = new URL(location.href); u.searchParams.set('ch', c.name);
-        const res = c.live ? (c.height ? c.height + 'p' : 'live') : '离线';
-        return '<a class="ch' + (c.name === cur ? ' cur' : '') + (c.live ? '' : ' off') + '" href="' + esc(u.pathname + u.search) + '" title="' + esc(c.title) + '">'
-          + '<span class="top"><i class="dot' + (c.live ? ' on' : '') + '"></i>' + esc(c.name) + '<span class="sub">· ' + res + ' · 👁 ' + c.viewers + '</span></span>'
+        // live = being transcoded (someone watches); source only = published, transcoding starts when opened
+        const res = c.live ? (c.height ? c.height + 'p' : 'live') : c.source ? '待机' : '离线';
+        return '<a class="ch' + (c.name === cur ? ' cur' : '') + (c.live || c.source ? '' : ' off') + '" href="' + esc(u.pathname + u.search) + '" title="' + esc(c.title) + '">'
+          + '<span class="top"><i class="dot' + (c.live ? ' on' : c.source ? ' idle' : '') + '"></i>' + esc(c.name) + '<span class="sub">· ' + res + ' · 👁 ' + c.viewers + '</span></span>'
           + '<span class="sub">' + esc(c.title) + '</span></a>';
       }).join('');
       const cc = r.channels.find((c) => c.name === cur);
@@ -104,7 +106,7 @@
     const L = window.__live; if (!L) return;
     const s = L.st, live = s.ws === 'open' && s.firstFrameAt !== null;
     $('liveDot').classList.toggle('on', live);
-    $('liveText').textContent = live ? '直播中' : s.ws === 'open' ? '缓冲中…' : s.ws === 'paused' ? '已暂停' : '连接中…';
+    $('liveText').textContent = live ? '直播中' : s.ws === 'open' ? '启动中…' : s.ws === 'paused' ? '已暂停' : '连接中…';
     const auto = $('quality').value === 'auto';
     $('quality-text').textContent = s.tier === null ? '-' : NAMES[s.tier] + (auto ? ' (自动)' : '');
     // gateway -> screen + (mux -> gateway): what the player can measure; the push side adds a little on top

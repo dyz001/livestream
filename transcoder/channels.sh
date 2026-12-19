@@ -1,9 +1,10 @@
 #!/bin/sh
-# Channel supervisor: one transcoder (entrypoint.sh, MODE=once) per live mediamtx path live/<channel>.
-# Polls the mediamtx API every POLL seconds; a worker exits when its source ends and is restarted while the path is
-# still ready. TEST_CHANNEL (default "test", empty = off) additionally runs the built-in test pattern as a channel.
+# Channel supervisor: one transcoder (entrypoint.sh, MODE=once) per channel the gateway wants transcoded
+# (GET $GATEWAY/api/transcode: published in mediamtx AND watched now or within IDLE_STOP_MS = on demand).
+# Polls every POLL seconds: starts missing workers, stops workers of channels no longer wanted. A worker exits when its
+# source ends. TEST_CHANNEL (default "test", empty = off) additionally runs the built-in test pattern, always.
 set -u
-MTX_API="${MTX_API:-http://mediamtx:9997}"
+GATEWAY="${GATEWAY:-http://gateway:8080}"
 POLL="${POLL:-2}"
 TEST_CHANNEL="${TEST_CHANNEL-test}"
 RUN=/tmp/channels; mkdir -p "$RUN"
@@ -22,15 +23,25 @@ stop_all() {
 }
 trap stop_all TERM INT
 
-log "mediamtx api=$MTX_API test channel=${TEST_CHANNEL:-off}"
+log "gateway=$GATEWAY test channel=${TEST_CHANNEL:-off}"
 while true; do
   if [ -n "$TEST_CHANNEL" ] && ! alive "$TEST_CHANNEL"; then spawn "$TEST_CHANNEL" test; fi
-  ready=$(wget -q -T 3 -O - "$MTX_API/v3/paths/list?itemsPerPage=1000" 2>/dev/null \
-    | jq -r '.items[] | select(.ready) | .name' 2>/dev/null | sed -n 's#^live/##p')
-  for ch in $ready; do
+  want=$(wget -q -T 3 -O - "$GATEWAY/api/transcode" 2>/dev/null | jq -r '.channels[]' 2>/dev/null)
+  for ch in $want; do
     case "$ch" in *[!a-z0-9_-]*|"") continue ;; esac   # gateway channel names: [a-z0-9_-]
     [ "$ch" = "$TEST_CHANNEL" ] && continue
     alive "$ch" || spawn "$ch" once
   done
+  # on demand: stop channels nobody watches any more (only when the gateway answered)
+  if [ -n "$want" ] || wget -q -T 3 -O /dev/null "$GATEWAY/healthz" 2>/dev/null; then
+    for f in "$RUN"/*.pid; do
+      [ -f "$f" ] || continue
+      ch=$(basename "$f" .pid)
+      [ "$ch" = "$TEST_CHANNEL" ] && continue
+      if alive "$ch" && ! echo "$want" | grep -qx "$ch"; then
+        log "stopping $ch (no viewers)"; kill -TERM "$(cat "$f")" 2>/dev/null; rm -f "$f"
+      fi
+    done
+  fi
   sleep "$POLL" & wait $!
 done
