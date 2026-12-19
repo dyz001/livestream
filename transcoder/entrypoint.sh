@@ -1,10 +1,9 @@
 #!/bin/sh
-# FFmpeg transcoder: live source (OBS/ffmpeg -> mediamtx) or built-in test pattern -> 4 GOP-aligned fMP4 tiers
-# (360p / 540p / 720p / 1080p),
-# each streamed to the gateway as an endless HTTP chunked POST.
-#   MODE=auto  (default) use the OBS stream when it is being published, otherwise the test pattern;
-#              while on the test pattern the source is probed every PROBE_INTERVAL seconds and we switch
-#              to live automatically as soon as OBS starts pushing.
+# FFmpeg transcoder for ONE channel: live source (OBS/ffmpeg -> mediamtx) or built-in test pattern -> 4 GOP-aligned
+# fMP4 tiers (360p / 540p / 720p / 1080p), each streamed to the gateway as an endless HTTP chunked POST to
+# $GATEWAY/ingest/$CHANNEL/<tier>. Started per channel by channels.sh.
+#   MODE=once  transcode the live source until it ends, then exit (channels.sh restarts it while the path is live)
+#   MODE=auto  use the live source when it is being published, otherwise the test pattern (probe every PROBE_INTERVAL s)
 #   MODE=test  always the test pattern          MODE=live  only the live source (retry until it exists)
 set -u
 set -f   # no globbing: ffmpeg expressions contain * and []
@@ -12,12 +11,13 @@ set -f   # no globbing: ffmpeg expressions contain * and []
 MODE="${MODE:-auto}"
 SOURCE_URL="${SOURCE_URL:-rtsp://mediamtx:8554/live/stream}"
 GATEWAY="${GATEWAY:-http://gateway:8080}"
+CHANNEL="${CHANNEL:-test}"
 PROBE_INTERVAL="${PROBE_INTERVAL:-5}"
 PRESET="${X264_PRESET:-veryfast}"
 LOGLEVEL="${FFMPEG_LOGLEVEL:-warning}"
 FF_PID=""
 
-log() { echo "[transcoder $(date +%H:%M:%S)] $*"; }
+log() { echo "[transcoder $CHANNEL $(date +%H:%M:%S)] $*"; }
 
 stop_ff() {
   if [ -n "$FF_PID" ] && kill -0 "$FF_PID" 2>/dev/null; then
@@ -51,7 +51,7 @@ tier_out() { # name vbitrate maxrate bufsize label level
  -force_key_frames expr:gte(t,n_forced*2) -x264-params rc-lookahead=0 \
  -c:a aac -profile:a aac_low -b:a 128k -ar 48000 -ac 2 \
  -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof -frag_duration 33000 -write_prft wallclock -flush_packets 1 \
- -method POST -chunked_post 1 $GATEWAY/ingest/$1"
+ -method POST -chunked_post 1 $GATEWAY/ingest/$CHANNEL/$1"
 }
 
 start_ff() { # test|live
@@ -71,8 +71,17 @@ start_ff() { # test|live
     $(tier_out high 2500k 2900k 1250k vh 3.1) \
     $(tier_out ultra 4500k 5200k 2250k vu 4.0) &
   FF_PID=$!
-  log "ffmpeg ($1) started pid=$FF_PID -> $GATEWAY/ingest/{low,mid,high,ultra}"
+  log "ffmpeg ($1) started pid=$FF_PID -> $GATEWAY/ingest/$CHANNEL/{low,mid,high,ultra}"
 }
+
+if [ "$MODE" = once ]; then
+  log "source=$SOURCE_URL gateway=$GATEWAY"
+  wait_gateway
+  start_ff live
+  wait "$FF_PID"; rc=$?; FF_PID=""
+  log "live ffmpeg exited ($rc)"
+  exit "$rc"
+fi
 
 log "mode=$MODE source=$SOURCE_URL gateway=$GATEWAY"
 wait_gateway

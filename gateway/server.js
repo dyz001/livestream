@@ -23,6 +23,8 @@ const SOCKET_MIN_BYTES = 16 * 1024;
 // so the lower tier starts at its next IDR without first draining a stale backlog (brief freeze instead of latency).
 const DOWNGRADE_FLUSH_MS = Number(process.env.DOWNGRADE_FLUSH_MS || 500);
 const DEFAULT_TIER = Number(process.env.DEFAULT_TIER || 0);   // 360p: smallest cached-GOP burst on join
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');   // channel registry (names survive restarts)
+const MAX_CHANNELS = Number(process.env.MAX_CHANNELS || 64);
 const startedAt = Date.now();
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -34,12 +36,76 @@ const TIERS = [
   { id: 2, name: 'high', label: '720p', nominalKbps: 2628 },
   { id: 3, name: 'ultra', label: '1080p', nominalKbps: 4628 },
 ];
-const tiers = TIERS.map((t) => ({
-  ...t, connected: false, ingestId: 0, ingestSessions: 0, ingestRemote: '', epoch: 0,
-  init: null, initPacket: null, info: null, gop: [], seq: 0, prftWallMs: 0, ingestLagMs: null,
-  bytesTotal: 0, fragments: 0, keyframes: 0, lastFragAt: 0, lastPtsMs: 0, rate: [], connectedAt: 0, lastError: '',
-}));
-const tierByName = Object.fromEntries(tiers.map((t) => [t.name, t]));
+
+// ---------------------------------------------------------------- channels
+// One channel = one published session (one video pushed by its own ffmpeg) = its own 4 tiers, GOP cache and viewers.
+// Names are assigned here (POST /api/channels/register {key, title} -> {name: "ch01"}) and persisted, so a pusher
+// that restarts gets the same name back. The transcoder ingests each channel at /ingest/<channel>/<tier>.
+const CH_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const channels = new Map();   // name -> { name, title, key, tiers, clients: Set, registered }
+const registry = loadRegistry(); // [{ name, key, title, createdAt }]
+
+function loadRegistry() {
+  try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'channels.json'), 'utf8')).filter((r) => r && CH_NAME.test(r.name)); }
+  catch { return []; }
+}
+function saveRegistry() {
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(path.join(DATA_DIR, 'channels.json'), JSON.stringify(registry, null, 1)); }
+  catch (e) { log('[channels] cannot save registry: ' + e.message); }
+}
+function makeTiers(ch) {
+  return TIERS.map((t) => ({
+    ...t, channel: ch, connected: false, ingestId: 0, ingestSessions: 0, ingestRemote: '', epoch: 0,
+    init: null, initPacket: null, info: null, gop: [], seq: 0, prftWallMs: 0, ingestLagMs: null,
+    bytesTotal: 0, fragments: 0, keyframes: 0, lastFragAt: 0, lastPtsMs: 0, rate: [], connectedAt: 0, lastError: '',
+  }));
+}
+/** Get a channel; create it only for registered names or (create=true) a transcoder ingest. */
+function getChannel(name, create) {
+  let ch = channels.get(name);
+  if (ch) return ch;
+  const reg = registry.find((r) => r.name === name);
+  if (!reg && !create) return null;
+  if (!CH_NAME.test(name) || channels.size >= MAX_CHANNELS) return null;
+  ch = { name, title: reg ? reg.title : name, key: reg ? reg.key : null, clients: new Set(), createdAt: Date.now() };
+  ch.tiers = makeTiers(ch);
+  channels.set(name, ch);
+  return ch;
+}
+for (const r of registry) getChannel(r.name);
+function register(key, title) {
+  key = String(key || '').slice(0, 300); title = String(title || key).slice(0, 120);
+  if (!key) throw new Error('key required');
+  let r = registry.find((x) => x.key === key);
+  if (!r) {
+    let n = 1;
+    while (registry.some((x) => x.name === 'ch' + String(n).padStart(2, '0')) || channels.has('ch' + String(n).padStart(2, '0'))) n++;
+    r = { name: 'ch' + String(n).padStart(2, '0'), key, title, createdAt: Date.now() };
+    registry.push(r); saveRegistry();
+    log('[channels] registered ' + r.name + ' = ' + title);
+  } else if (title && r.title !== title) { r.title = title; saveRegistry(); }
+  const ch = getChannel(r.name);
+  ch.title = r.title; ch.key = r.key;
+  return r;
+}
+const isLive = (t, now) => t.connected && now - t.lastFragAt < 3000;
+const channelLive = (ch, now) => ch.tiers.some((t) => isLive(t, now));
+/** Default channel for viewers that did not ask for one: the first live one (registered order), else the first one. */
+function defaultChannel() {
+  const now = Date.now();
+  const list = [...channels.values()];
+  return list.find((c) => c.key && channelLive(c, now)) || list.find((c) => channelLive(c, now)) || list[0] || getChannel('test', true);
+}
+function channelSummary(ch, now) {
+  const live = ch.tiers.filter((t) => isLive(t, now));
+  const top = live[live.length - 1];
+  const v = top && top.info && top.info.video;
+  return {
+    name: ch.name, title: ch.title, live: live.length > 0, liveTiers: live.length, viewers: ch.clients.size,
+    width: v ? v.width : null, height: v ? v.height : null, ingestKbps: Math.round(ch.tiers.reduce((s, t) => s + rollingRate(t.rate, now).kbps, 0)),
+    fragPerSec: top ? +rollingRate(top.rate, now).perSec.toFixed(2) : 0, registered: !!ch.key,
+  };
+}
 
 function rollingRate(list, now, windowMs = 5000) {
   while (list.length && now - list[0][0] > windowMs) list.shift();
@@ -59,7 +125,7 @@ function handleIngest(req, res, tier) {
   tier.ingestRemote = req.socket.remoteAddress;
   req.socket.setNoDelay(true);  // small 66ms fragments / small HTTP responses must not wait for Nagle
   tier.gop = [];
-  log('[ingest] ' + tier.name + ' connected from ' + tier.ingestRemote + ' (session ' + id + ')');
+  log('[ingest] ' + tier.channel.name + '/' + tier.name + ' connected from ' + tier.ingestRemote + ' (session ' + id + ')');
   const splitter = new Fmp4Splitter();
   let ftyp = null, moof = null;
   const onBox = (box) => {
@@ -122,7 +188,7 @@ function onFragment(tier, buf, moof) {
   tier.lastPtsMs = m.ptsMs;
   tier.rate.push([now, buf.length]);
   rollingRate(tier.rate, now);
-  for (const c of clients) {
+  for (const c of tier.channel.clients) {
     try { c.onTierPacket(tier, pkt); } // one broken viewer must never break the ingest of a tier
     catch (e) { log('[viewer ' + c.id + '] error: ' + (e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e)); c.close(); }
   }
@@ -139,6 +205,8 @@ class Client {
     socket.setNoDelay(true);   // TCP_NODELAY: flush every ~66ms fragment immediately (no 40ms Nagle/delayed-ACK batching)
     this.ip = (req.headers['x-forwarded-for'] || socket.remoteAddress || '').toString();
     this.ua = (req.headers['user-agent'] || '').slice(0, 160);
+    this.channel = getChannel(String(url.searchParams.get('ch') || '')) || defaultChannel();
+    this.tiers = this.channel.tiers;
     const want = Number(url.searchParams.get('tier'));
     this.tier = TIERS.some((t) => t.id === want) ? want : DEFAULT_TIER;
     this.pendingTier = null; this.pendingSince = 0; this.holdOld = false; this.waitKey = false;
@@ -151,13 +219,13 @@ class Client {
     socket.on('drain', () => this.flush());
     socket.on('close', () => this.close());
     socket.on('error', () => this.close());
-    this.control({ type: 'hello', clientId: this.id, tier: this.tier, tiers: tiers.map(publicTier), maxQueueMs: MAX_QUEUE_MS });
+    this.control({ type: 'hello', clientId: this.id, tier: this.tier, tiers: this.tiers.map(publicTier), maxQueueMs: MAX_QUEUE_MS, channel: this.channel.name, title: this.channel.title });
     this.startFromGop();
   }
 
   /** Fast start: init + cached GOP (from the latest keyframe) of the current tier. */
   startFromGop() {
-    const t = tiers[this.tier];
+    const t = this.tiers[this.tier];
     if (!t.initPacket || !t.gop.length || !t.gop[0].key) return;
     this.enqueue({ buf: t.initPacket, init: true, durMs: 0 });
     this.epoch = t.epoch;
@@ -211,10 +279,10 @@ class Client {
     this.queueBytes += pkt.length;
   }
 
-  socketHighWater() { return Math.max(SOCKET_MIN_BYTES, (tiers[this.tier].nominalKbps * SOCKET_BUFFER_MS) / 8); }
+  socketHighWater() { return Math.max(SOCKET_MIN_BYTES, (this.tiers[this.tier].nominalKbps * SOCKET_BUFFER_MS) / 8); }
 
   /** Media time already written to the socket but not yet sent, estimated from the current tier's bitrate. */
-  socketMs() { return (this.socket.writableLength * 8) / tiers[this.tier].nominalKbps; }
+  socketMs() { return (this.socket.writableLength * 8) / this.tiers[this.tier].nominalKbps; }
   /** Everything the viewer still has to receive: app queue + socket buffer. This is what the ABR sees. */
   backlogMs() { return this.queueMs + this.socketMs(); }
 
@@ -320,7 +388,7 @@ class Client {
 
   stats(now) {
     return {
-      id: this.id, ip: this.ip, ua: this.ua, sessionId: this.sessionId, tier: this.tier, pendingTier: this.pendingTier,
+      id: this.id, channel: this.channel.name, ip: this.ip, ua: this.ua, sessionId: this.sessionId, tier: this.tier, pendingTier: this.pendingTier,
       throttleKbps: this.throttleKbps, queueMs: Math.round(this.backlogMs()), appQueueMs: Math.round(this.queueMs), socketMs: Math.round(this.socketMs()), queueBytes: this.queueBytes,
       bufferedAmount: this.socket.writableLength, sentBytes: this.sentBytes, sendKbps: Math.round(rollingRate(this.sentRate, now).kbps),
       dropped: this.dropped, switches: this.switches, connectedSec: Math.round((now - this.connectedAt) / 1000),
@@ -331,6 +399,7 @@ class Client {
     if (this.closed) return;
     this.closed = true;
     clients.delete(this);
+    this.channel.clients.delete(this);
     this.queue = [];
     if (!this.socket.destroyed) this.socket.destroy();
     log('[viewer ' + this.id + '] disconnected');
@@ -357,13 +426,14 @@ function publicTier(t) {
   const v = t.info && t.info.video, a = t.info && t.info.audio;
   return { id: t.id, name: t.name, label: t.label, nominalKbps: t.nominalKbps, width: v ? v.width : null, height: v ? v.height : null, videoCodec: v ? v.codec : null, audioCodec: a ? a.codec : null };
 }
-function metrics() {
+function metrics(chName) {
   const now = Date.now();
-  const ingest = tiers.map((t) => {
+  const ch = (chName && channels.get(chName)) || defaultChannel();
+  const ingest = ch.tiers.map((t) => {
     const r = rollingRate(t.rate, now);
     const gopMs = t.gop.reduce((s, p) => s + p.durMs, 0);
     return {
-      ...publicTier(t), connected: t.connected, live: t.connected && now - t.lastFragAt < 3000, ingestSessions: t.ingestSessions, epoch: t.epoch,
+      ...publicTier(t), connected: t.connected, live: isLive(t, now), ingestSessions: t.ingestSessions, epoch: t.epoch,
       bitrateKbps: Math.round(r.kbps), fragPerSec: +r.perSec.toFixed(2), lastFragAgoMs: t.lastFragAt ? now - t.lastFragAt : null,
       fragments: t.fragments, keyframes: t.keyframes, bytesTotal: t.bytesTotal, gopFragments: t.gop.length, gopDurationMs: Math.round(gopMs),
       lastPtsMs: Math.round(t.lastPtsMs), ingestLagMs: t.ingestLagMs === null ? null : +t.ingestLagMs.toFixed(1), hasInit: !!t.init, initBytes: t.init ? t.init.length : 0, lastError: t.lastError,
@@ -372,9 +442,13 @@ function metrics() {
   });
   const viewers = [...clients].map((c) => c.stats(now));
   const qoe = [...qoeSessions.values()].filter((s) => now - s.lastAt < 60000).map((s) => ({ sessionId: s.sessionId, clientId: s.clientId, ua: s.ua, ip: s.ip, ageMs: now - s.lastAt, ...s.data }));
+  const chans = [...channels.values()].map((c) => channelSummary(c, now));
   return {
-    now, uptimeSec: Math.round((now - startedAt) / 1000), ingest, viewers, qoe, events: events.slice(-30),
-    totals: { viewers: viewers.length, sendKbps: viewers.reduce((s, v) => s + v.sendKbps, 0), ingestKbps: ingest.reduce((s, t) => s + t.bitrateKbps, 0), liveTiers: ingest.filter((t) => t.live).length, qoeSessions: qoe.length },
+    now, uptimeSec: Math.round((now - startedAt) / 1000), channel: ch.name, channelTitle: ch.title, channels: chans, ingest, viewers, qoe, events: events.slice(-30),
+    totals: {
+      viewers: viewers.length, sendKbps: viewers.reduce((s, v) => s + v.sendKbps, 0), ingestKbps: chans.reduce((s, c) => s + c.ingestKbps, 0),
+      liveTiers: ingest.filter((t) => t.live).length, qoeSessions: qoe.length, channels: chans.length, liveChannels: chans.filter((c) => c.live).length,
+    },
     history,
   };
 }
@@ -385,7 +459,7 @@ setInterval(() => {
   history.push({ t: m.now, tierKbps: m.ingest.map((t) => t.bitrateKbps), viewers: m.totals.viewers, sendKbps: m.totals.sendKbps, avgBufferMs: avg('bufferMs'), avgFps: avg('fps'), avgStallRatio: avg('stallRatio'), maxQueueMs: Math.max(0, ...m.viewers.map((v) => v.queueMs)) });
   if (history.length > 180) history.shift();
   for (const c of clients) {
-    const lag = tiers[c.tier].ingestLagMs;
+    const lag = c.tiers[c.tier].ingestLagMs;
     c.control({ type: 'stats', queueMs: Math.round(c.backlogMs()), appQueueMs: Math.round(c.queueMs), socketMs: Math.round(c.socketMs()), queueBytes: c.queueBytes, bufferedAmount: c.socket.writableLength, throttleKbps: c.throttleKbps, dropped: c.dropped, ingestLagMs: lag === null ? null : Math.round(lag), serverTs: m.now });
   }
 }, 1000).unref();
@@ -424,8 +498,11 @@ function handler(req, res) {
   const p = url.pathname;
   if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type', 'Access-Control-Allow-Methods': 'GET,POST' }); return res.end(); }
   if (p.startsWith('/ingest/') && (req.method === 'POST' || req.method === 'PUT')) {
-    const t = tierByName[p.slice(8)];
-    if (!t) { res.writeHead(404); return res.end('unknown tier'); }
+    const parts = p.slice(8).split('/');            // /ingest/<channel>/<tier>  (legacy /ingest/<tier> = channel "test")
+    const [chName, tierName] = parts.length === 2 ? parts : ['test', parts[0]];
+    const ch = getChannel(chName, true);
+    const t = ch && ch.tiers.find((x) => x.name === tierName);
+    if (!t) { res.writeHead(404); return res.end('unknown channel/tier'); }
     return handleIngest(req, res, t);
   }
   if (p === '/ca.crt' || p === '/ca.pem') { // local CA for trusting the self-signed LAN cert on phones (public cert, no key)
@@ -436,8 +513,18 @@ function handler(req, res) {
     });
   }
   if (p === '/healthz') return sendJson(res, 200, { ok: true, uptimeSec: Math.round((Date.now() - startedAt) / 1000) });
-  if (p === '/api/metrics') return sendJson(res, 200, metrics());
-  if (p === '/api/tiers') return sendJson(res, 200, tiers.map(publicTier));
+  if (p === '/api/metrics') return sendJson(res, 200, metrics(url.searchParams.get('ch')));
+  if (p === '/api/tiers') return sendJson(res, 200, (getChannel(String(url.searchParams.get('ch') || '')) || defaultChannel()).tiers.map(publicTier));
+  if (p === '/api/channels' && req.method === 'GET') {
+    const now = Date.now();
+    return sendJson(res, 200, { default: defaultChannel().name, channels: [...channels.values()].map((c) => channelSummary(c, now)) });
+  }
+  if (p === '/api/channels/register' && req.method === 'POST') {
+    return readBody(req, 16 * 1024, (body) => {
+      try { const m = JSON.parse(body.toString('utf8')); const r = register(m.key, m.title); sendJson(res, 200, { name: r.name, title: r.title }); }
+      catch (e) { sendJson(res, 400, { error: e.message }); }
+    });
+  }
   if (p === '/api/telemetry' && req.method === 'POST') {
     return readBody(req, 256 * 1024, (body) => {
       try {
@@ -459,7 +546,8 @@ function onUpgrade(req, socket) {
   if (!acceptUpgrade(req, socket)) return;
   const c = new Client(socket, req, url);
   clients.add(c);
-  log('[viewer ' + c.id + '] connected ' + c.ip + ' tier=' + c.tier);
+  c.channel.clients.add(c);
+  log('[viewer ' + c.id + '] connected ' + c.ip + ' ch=' + c.channel.name + ' tier=' + c.tier);
 }
 
 const server = http.createServer(handler);

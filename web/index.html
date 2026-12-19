@@ -20,12 +20,22 @@
   .item { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
   .item span { color: #8b949e; font-size: 13px; }
   .item b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  #chName { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; }
   #clock { font: 700 20px ui-monospace, Menlo, Consolas, monospace; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: #8b949e; display: inline-block; align-self: center; }
   .dot.on { background: #3fb950; box-shadow: 0 0 6px #3fb950; }
   .spacer { flex: 1 1 auto; }
   select, button.btn { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer; }
   .hidden { display: none !important; }
+  /* channel list: one channel per published session */
+  .channels { display: flex; gap: 8px; overflow-x: auto; padding: 8px 16px; background: #0d1117; border-top: 1px solid #30363d; scrollbar-width: thin; }
+  .ch { flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; min-width: 112px; max-width: 180px; padding: 6px 10px; border-radius: 8px; border: 1px solid #30363d; background: #161b22; color: #e6edf3; text-decoration: none; font-size: 13px; }
+  .ch:hover { border-color: #8b949e; }
+  .ch.cur { border-color: #2f81f7; background: #1f2a3a; }
+  .ch.off { opacity: .5; }
+  .ch .top { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+  .ch .sub { color: #8b949e; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ch .dot { width: 7px; height: 7px; }
 </style>
 </head>
 <body>
@@ -38,6 +48,7 @@
 </div>
 <div class="info">
   <div class="item"><i id="liveDot" class="dot"></i><b id="liveText">连接中…</b></div>
+  <div class="item"><span>频道</span><b id="chName">-</b></div>
   <div class="item"><span>清晰度</span><b id="quality-text">-</b></div>
   <div class="item"><span>本机时间</span><b id="clock">--:--:--</b></div>
   <div class="item"><span>延迟</span><b id="latency">-</b></div>
@@ -52,6 +63,7 @@
   <button id="muteBtn" class="btn">🔊 声音</button>
   <button id="fsBtn" class="btn">⛶ 全屏</button>
 </div>
+<nav id="channels" class="channels" aria-label="频道"></nav>
 <!-- debug-only controls used by player.js -->
 <div class="hidden">
   <span id="status"></span><select id="decoder"><option value="auto">auto</option><option value="wasm">wasm</option></select>
@@ -68,6 +80,26 @@
     setTimeout(tickClock, 1000 - d.getMilliseconds() + 2);
   }
   tickClock();
+  // channel entrance: every published session is a channel; switching reloads the page on ?ch=<name>
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  async function loadChannels() {
+    try {
+      const r = await (await fetch('api/channels', { cache: 'no-store' })).json();
+      const cur = (window.__live && window.__live.st.channel) || new URLSearchParams(location.search).get('ch') || r.default;
+      $('channels').innerHTML = r.channels.map((c) => {
+        const u = new URL(location.href); u.searchParams.set('ch', c.name);
+        const res = c.live ? (c.height ? c.height + 'p' : 'live') : '离线';
+        return '<a class="ch' + (c.name === cur ? ' cur' : '') + (c.live ? '' : ' off') + '" href="' + esc(u.pathname + u.search) + '" title="' + esc(c.title) + '">'
+          + '<span class="top"><i class="dot' + (c.live ? ' on' : '') + '"></i>' + esc(c.name) + '<span class="sub">· ' + res + ' · 👁 ' + c.viewers + '</span></span>'
+          + '<span class="sub">' + esc(c.title) + '</span></a>';
+      }).join('');
+      const cc = r.channels.find((c) => c.name === cur);
+      $('chName').textContent = cc ? cc.name + (cc.title && cc.title !== cc.name ? ' · ' + cc.title : '') : (cur || '-');
+      $('chName').title = cc ? cc.title : '';
+    } catch (e) { /* keep the last list */ }
+  }
+  loadChannels(); setInterval(loadChannels, 5000);
+
   setInterval(() => {
     const L = window.__live; if (!L) return;
     const s = L.st, live = s.ws === 'open' && s.firstFrameAt !== null;

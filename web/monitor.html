@@ -29,7 +29,9 @@
     <canvas class="chart" id="c1"></canvas>
     <canvas class="chart" id="c2"></canvas>
   </div>
-  <h2>推流接入 / 转码档位（服务端）</h2>
+  <h2>频道（每个推流会话一个频道，点名称查看该频道的档位）</h2>
+  <div class="scroll"><table id="channels"></table></div>
+  <h2>推流接入 / 转码档位（服务端） · 频道 <span id="chCur">-</span></h2>
   <div class="scroll"><table id="ingest"></table></div>
   <h2>在线观众 · WebSocket 发送队列 / 背压（服务端）</h2>
   <div class="scroll"><table id="viewers"></table></div>
@@ -67,13 +69,18 @@ function chart(id, title, series, hist, fmtv) {
 }
 async function poll() {
   try {
-    const m = await (await fetch('api/metrics', { cache: 'no-store' })).json();
+    const ch = new URLSearchParams(location.search).get('ch');
+    const m = await (await fetch('api/metrics' + (ch ? '?ch=' + encodeURIComponent(ch) : ''), { cache: 'no-store' })).json();
+    document.getElementById('chCur').textContent = m.channel + ' · ' + m.channelTitle;
+    table(document.getElementById('channels'), ['频道', '标题', '状态', '分辨率', '在线档位', '最高档 分片/s', '入流kbps', '观众', '播放'],
+      m.channels.map((c) => ['<a href="?ch=' + encodeURIComponent(c.name) + '">' + (c.name === m.channel ? '<b>' + esc(c.name) + '</b>' : esc(c.name)) + '</a>', esc(c.title), c.live ? '<span class="ok">● LIVE</span>' : '<span class="bad">○ 离线</span>', c.height ? c.width + 'x' + c.height : '-', c.liveTiers + ' / 4', '<span class="' + (c.live && c.fragPerSec < 28 ? 'bad' : '') + '">' + f(c.fragPerSec, 1) + '</span>', f(c.ingestKbps), c.viewers, '<a href="./?ch=' + encodeURIComponent(c.name) + '" target="_blank">▶</a>']));
     document.getElementById('upd').textContent = '更新于 ' + new Date(m.now).toLocaleTimeString() + ' · 网关运行 ' + m.uptimeSec + 's';
     const q = m.qoe;
     const decCell = (s) => { const v = s.videoDecoder || '-', a = s.audioDecoder || '-'; const w = (x) => (x === 'wasm' ? '<span class="warn">wasm</span>' : esc(x)); return w(v) + ' / ' + w(a); };
     const avg = (k) => (q.length ? q.reduce((s, x) => s + (Number(x[k]) || 0), 0) / q.length : null);
     document.getElementById('cards').innerHTML =
-      card('在线档位', m.totals.liveTiers + ' / 3', m.totals.liveTiers === 3 ? 'ok' : 'bad') +
+      card('在线频道', m.totals.liveChannels + ' / ' + m.totals.channels, m.totals.liveChannels ? 'ok' : 'bad') +
+      card('本频道在线档位', m.totals.liveTiers + ' / 4', m.totals.liveTiers === 4 ? 'ok' : 'bad') +
       card('入流码率', f(m.totals.ingestKbps) + ' kbps') +
       card('在线观众', m.totals.viewers) +
       card('下行发送', f(m.totals.sendKbps) + ' kbps') +
@@ -83,8 +90,8 @@ async function poll() {
       card('平均 TTFF', f(avg('ttffMs')) + ' ms');
     table(document.getElementById('ingest'), ['档位', '状态', '分辨率', '视频', '音频', '码率kbps', '分片/s', '关键帧', '分片', 'GOP缓存', '最后PTS', '最后分片前', '推流会话', '错误'],
       m.ingest.map((t) => [esc(t.name + ' ' + t.label), t.live ? '<span class="ok">● LIVE</span>' : (t.connected ? '<span class="warn">● 等待</span>' : '<span class="bad">○ 离线</span>'), esc(t.width ? t.width + 'x' + t.height : '-'), esc(t.videoCodec), esc(t.audioCodec ? t.audioCodec + ' ' + t.audioSampleRate + '/' + t.audioChannels + 'ch' : '-'), f(t.bitrateKbps), f(t.fragPerSec, 1), t.keyframes, t.fragments, t.gopFragments + ' (' + f(t.gopDurationMs) + 'ms)', f(t.lastPtsMs / 1000, 1) + 's', t.lastFragAgoMs === null ? '-' : t.lastFragAgoMs + 'ms', t.ingestSessions, esc(t.lastError || '')]));
-    table(document.getElementById('viewers'), ['#', '会话', 'IP', '档位', '切换中', '限速', '发送kbps', '队列ms', '队列KB', 'TCP bufferedAmount', '服务端丢弃分片', '切换次数', '在线s'],
-      m.viewers.map((v) => [v.id, esc((v.sessionId || '').slice(0, 8)), esc(v.ip), NAMES[v.tier], v.pendingTier === null ? '-' : NAMES[v.pendingTier], v.throttleKbps ? '<span class="warn">' + v.throttleKbps + ' kbps</span>' : '-', v.sendKbps, '<span class="' + (v.queueMs > 1000 ? 'bad' : '') + '">' + v.queueMs + '</span>', f(v.queueBytes / 1024), f(v.bufferedAmount / 1024) + ' KB', v.dropped, v.switches, v.connectedSec]));
+    table(document.getElementById('viewers'), ['#', '频道', '会话', 'IP', '档位', '切换中', '限速', '发送kbps', '队列ms', '队列KB', 'TCP bufferedAmount', '服务端丢弃分片', '切换次数', '在线s'],
+      m.viewers.map((v) => [v.id, esc(v.channel || '-'), esc((v.sessionId || '').slice(0, 8)), esc(v.ip), NAMES[v.tier], v.pendingTier === null ? '-' : NAMES[v.pendingTier], v.throttleKbps ? '<span class="warn">' + v.throttleKbps + ' kbps</span>' : '-', v.sendKbps, '<span class="' + (v.queueMs > 1000 ? 'bad' : '') + '">' + v.queueMs + '</span>', f(v.queueBytes / 1024), f(v.bufferedAmount / 1024) + ' KB', v.dropped, v.switches, v.connectedSec]));
     table(document.getElementById('qoe'), ['会话', '档位', '分辨率', 'FPS', 'TTFF', '缓冲ms', '延迟ms', '卡顿 次/ms/占比', '丢帧', '解码器 视频/音频', '解码P95', '音画偏移', '时钟', '吞吐kbps', '到达率', '切换↑/↓', '最近ABR原因', '错误', '上报前'],
       q.map((s) => [esc((s.sessionId || '').slice(0, 8)), NAMES[s.tier], s.width + 'x' + s.height, f(s.fps, 1), f(s.ttffMs), f(s.bufferMs), f(s.latencyMs), s.stalls + ' / ' + f(s.stallMs) + ' / ' + f((s.stallRatio || 0) * 100, 2) + '%', s.dropped, decCell(s), f(s.decodeP95Ms, 1), f(s.avDriftMs) + ' (avg ' + f(s.avDriftAvgAbsMs) + ')', esc(s.clockMode), f(s.throughputKbps), f(s.arrivalRatio, 2), s.switchesUp + '/' + s.switchesDown, esc((s.abrReason || '').slice(0, 70)), s.errors ? '<span class="bad">' + s.errors + ' ' + esc((s.lastError || '').slice(0, 60)) + '</span>' : 0, f(s.ageMs / 1000, 0) + 's']));
     document.getElementById('events').innerHTML = m.events.slice().reverse().map((e) => new Date(e.t).toLocaleTimeString() + '  ' + esc((e.sessionId || '').slice(0, 8)) + '  <b>' + esc(e.event) + '</b>  ' + esc(JSON.stringify(e.detail))).join('<br>') || '<span style="color:var(--muted)">暂无</span>';

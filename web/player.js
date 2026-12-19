@@ -35,7 +35,7 @@ const st = {
   clockMode: 'none', tier: null, res: '', ws: 'connecting', server: {}, qoe: null, lastServerTs: 0, lastFragEnd: 0, latencyMs: NaN,
   hasAudio: false, targetMs: MIN_TARGET_MS, skipped: 0, joinSkipMs: 0,
   floorMs: MIN_TARGET_MS, jitterMs: NaN, fragMs: NaN, bufEma: null, bufEmaAt: 0,
-  clockOffsetMs: 0, rttMs: NaN, clockSynced: false, ingestLagMs: null,
+  clockOffsetMs: 0, rttMs: NaN, clockSynced: false, ingestLagMs: null, channel: null, channelTitle: '',
 };
 
 function logLine(msg, cls) {
@@ -144,7 +144,7 @@ worker.onmessage = (e) => {
 
 function onControl(c) {
   switch (c.type) {
-    case 'hello': logLine('gateway hello: client #' + c.clientId + ', tiers ' + c.tiers.map((t) => t.label + (t.width ? '' : '(offline)')).join(' / ')); break;
+    case 'hello': st.channel = c.channel || null; st.channelTitle = c.title || ''; logLine('gateway hello: client #' + c.clientId + (c.channel ? ', channel ' + c.channel + ' (' + c.title + ')' : '') + ', tiers ' + c.tiers.map((t) => t.label + (t.width ? '' : '(offline)')).join(' / ')); break;
     case 'stats': st.server = c; st.ingestLagMs = c.ingestLagMs ?? null; break;
     case 'switching': logLine('切换中 ' + TIER_NAMES[c.from] + ' -> ' + TIER_NAMES[c.to] + ' (等待下一个 IDR)'); break;
     case 'switched': logLine('已在关键帧切换到 ' + TIER_NAMES[c.to] + (c.waitedMs ? ' (等待 ' + c.waitedMs + 'ms)' : ''), 'ok'); break;
@@ -401,7 +401,8 @@ window.addEventListener('pageshow', () => { if (!document.hidden) leaveBackgroun
     .catch((e) => logLine('audio setup failed: ' + e.message, 'warn'));
   const qs = new URLSearchParams(location.search);
   const tier = qs.has('tier') ? Number(qs.get('tier')) : 0; // new viewers start at 360p (smallest GOP burst), ABR upgrades
-  const wsUrl = qs.get('ws') || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  const ch = qs.get('ch'); // channel (one per published session); none = the gateway's default channel
+  const wsUrl = (qs.get('ws') || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws')) + (ch ? '?ch=' + encodeURIComponent(ch) : '');
   worker.postMessage({ type: 'start', url: wsUrl, tier, t0, sessionId });
   logLine('session ' + sessionId.slice(0, 8) + ' -> ' + wsUrl + '  (静音自动播放，点击画面开启声音)');
 })();
