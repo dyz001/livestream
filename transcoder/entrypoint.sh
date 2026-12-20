@@ -5,6 +5,9 @@
 #   MODE=once  transcode the live source until it ends, then exit (channels.sh restarts it while the path is live)
 #   MODE=auto  use the live source when it is being published, otherwise the test pattern (probe every PROBE_INTERVAL s)
 #   MODE=test  always the test pattern          MODE=live  only the live source (retry until it exists)
+#   MODE=files play every $FILE_DIR/*.mp4 in name order, endlessly, read straight from disk (no pusher, no mediamtx).
+#              The files must share one format (concat demuxer): make them with tools/prepare-server-media.sh. One
+#              ffmpeg plays the whole list; when it ends the folder is re-read (new files join) and the loop restarts.
 set -u
 set -f   # no globbing: ffmpeg expressions contain * and []
 
@@ -58,6 +61,9 @@ start_ff() { # test|live
   if [ "$1" = test ]; then
     INPUT="-re -f lavfi -i testsrc2=size=1920x1080:rate=30 -re -f lavfi -i aevalsrc=exprs=if(lt(mod(t\,1)\,0.1)\,sin(2*PI*880*t)\,0):s=48000:c=stereo"
     AMAP="1:a"
+  elif [ "$1" = files ]; then
+    INPUT="-re -f concat -safe 0 -i $LIST"
+    AMAP="0:a?"
   else
     # low-delay live ingest; 128KB / 300ms probe still finds the audio track reliably
     INPUT="-rtsp_transport tcp -fflags +nobuffer+genpts -flags low_delay -probesize 131072 -analyzeduration 300000 -i $SOURCE_URL"
@@ -73,6 +79,22 @@ start_ff() { # test|live
   FF_PID=$!
   log "ffmpeg ($1) started pid=$FF_PID -> $GATEWAY/ingest/$CHANNEL/{low,mid,high,ultra}"
 }
+
+if [ "$MODE" = files ]; then
+  FILE_DIR="${FILE_DIR:-/media}"; LIST=/tmp/playlist-$CHANNEL.txt
+  log "files from $FILE_DIR gateway=$GATEWAY"
+  while true; do
+    set +f; set -- "$FILE_DIR"/*.mp4; set -f
+    if [ ! -f "$1" ]; then log "no .mp4 in $FILE_DIR, retry in 30s"; sleep 30; continue; fi
+    : > "$LIST"
+    for f in "$@"; do printf "file '%s'\n" "$(printf %s "$f" | sed "s/'/'\\\\''/g")" >> "$LIST"; done
+    wait_gateway
+    log "playing $# files: $(for f in "$@"; do printf '%s ' "$(basename "$f")"; done)"
+    start_ff files
+    wait "$FF_PID"; log "files ffmpeg exited ($?)"; FF_PID=""
+    sleep 1
+  done
+fi
 
 if [ "$MODE" = once ]; then
   log "source=$SOURCE_URL gateway=$GATEWAY"

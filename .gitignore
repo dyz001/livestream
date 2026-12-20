@@ -25,3 +25,4 @@ docker-compose.yml
 **/Dockerfile
 .env
 media-converted
+media-server/
