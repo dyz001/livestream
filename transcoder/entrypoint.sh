@@ -69,7 +69,14 @@ start_ff() { # test|live
     INPUT="-rtsp_transport tcp -fflags +nobuffer+genpts -flags low_delay -probesize 131072 -analyzeduration 300000 -i $SOURCE_URL"
     AMAP="0:a?"
   fi
-  FC="[0:v]fps=30,format=yuv420p,split=4[s0][s1][s2][s3];[s0]$(sc 640 360)[vl];[s1]$(sc 960 540)[vm];[s2]$(sc 1280 720)[vh];[s3]$(sc 1920 1080)[vu]"
+  # files mode: burn in the wall clock (HH:MM:SS.mmm, $TZ) top-right, so viewers can read their lag off the picture
+  # (local clock - clock in the video). textfile avoids shell/filtergraph escaping of the strftime colons.
+  CLK=""
+  if [ "$1" = files ] && [ "${CLOCK_OVERLAY:-1}" = 1 ]; then
+    printf '%s' '%{localtime:%H\:%M\:%S.%3N}' > /tmp/clock.txt
+    CLK="drawtext=fontfile=/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf:textfile=/tmp/clock.txt:fontsize=h/20:fontcolor=white:box=1:boxcolor=black@0.5:boxborderw=8:x=w-tw-w/40:y=h/30,"
+  fi
+  FC="[0:v]fps=30,${CLK}format=yuv420p,split=4[s0][s1][s2][s3];[s0]$(sc 640 360)[vl];[s1]$(sc 960 540)[vm];[s2]$(sc 1280 720)[vh];[s3]$(sc 1920 1080)[vu]"
   # shellcheck disable=SC2046
   ffmpeg -hide_banner -nostdin -nostats -loglevel "$LOGLEVEL" $INPUT -filter_complex "$FC" \
     $(tier_out low 600k 700k 300k vl 3.0) \
