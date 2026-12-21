@@ -128,7 +128,7 @@ When nothing is being published, the transcoder falls back to a built-in test pa
 
 The server re-encodes everything, so the publisher's keyframe interval does not affect tier alignment. Setting it to 2 s only shortens ingest latency and time to first frame.
 
-**Playing files from the server's disk (no publisher):** set `FILE_CHANNEL=<channel>` for the transcoder. It then plays every `./media-server/*.mp4` in name order, in a loop, as that channel, reading the files directly (no ffmpeg push, no mediamtx). The files are joined with the concat demuxer, so they must share one format: make them with `tools/prepare-server-media.sh` (960×540, 30 fps, H.264 + AAC, about 0.5 GB per hour). The folder is re-read at the end of each pass, so new files join then.
+**Playing files from the server's disk (no publisher):** set `FILE_CHANNEL=<channel>` for the transcoder. It then plays every `./media-server/*.mp4` in name order, in a loop, as that channel, reading the files directly (no ffmpeg push, no mediamtx). The files are joined with the concat demuxer, so they must share one format: make them with `tools/prepare-server-media.sh` (1920×1080, 30 fps, H.264 without B-frames + AAC 48 kHz stereo; 4 Mbps for HD sources, 2 Mbps for SD, about 1.8 GB per hour). The folder is re-read at the end of each pass, so new files join then.
 
 ## Decoders: WebCodecs first, pure-Rust WASM as fallback
 
