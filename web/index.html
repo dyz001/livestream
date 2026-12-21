@@ -37,6 +37,23 @@
   .ch .sub { color: #8b949e; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ch .dot { width: 7px; height: 7px; }
   .dot.idle { background: #d29922; }
+  /* fullscreen: the real Fullscreen API where it exists (Android, desktop, iPad); on iPhone (no Fullscreen API for
+     non-video elements) the stage covers the viewport instead and is turned sideways while the phone is upright */
+  #stage:fullscreen { width: 100vw; height: 100vh; }
+  #stage:-webkit-full-screen { width: 100vw; height: 100vh; }
+  .fs-exit { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); z-index: 5; width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; font-size: 20px; cursor: pointer; transition: opacity .3s; }
+  .fs-exit { display: none; }
+  #stage:fullscreen .fs-exit { display: block; }
+  #stage:-webkit-full-screen .fs-exit { display: block; }
+  body.pseudo-fs #stage .fs-exit { display: block; }
+  #stage.idle-ui .fs-exit { opacity: 0; pointer-events: none; }
+  body.pseudo-fs { overflow: hidden; }
+  body.pseudo-fs .info, body.pseudo-fs .channels { display: none; }
+  body.pseudo-fs #stage { position: fixed; inset: 0; z-index: 10; width: 100vw; height: 100vh; height: 100dvh; }
+  @media (orientation: portrait) {
+    body.pseudo-fs #stage { inset: auto; top: 50%; left: 50%; width: 100vh; width: 100dvh; height: 100vw; transform: translate(-50%, -50%) rotate(90deg); }
+  }
+  #keepAwake { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; left: 0; top: 0; }
 </style>
 </head>
 <body>
@@ -46,7 +63,10 @@
   <div id="error" class="error" hidden></div>
   <div id="qoe" hidden></div>
   <div id="tierBadge" class="hidden"></div>
+  <button id="fsExit" class="fs-exit" title="退出全屏" aria-label="退出全屏">✕</button>
 </div>
+<!-- keeps the screen on where the Wake Lock API is missing or does not work (iOS Safari before 18.4) -->
+<video id="keepAwake" src="keepawake.mp4" muted playsinline loop preload="auto"></video>
 <div class="info">
   <div class="item"><i id="liveDot" class="dot"></i><b id="liveText">连接中…</b></div>
   <div class="item"><span>频道</span><b id="chName">-</b></div>
@@ -62,13 +82,13 @@
     <option value="0">360p</option>
   </select>
   <button id="muteBtn" class="btn">🔊 声音</button>
-  <button id="fsBtn" class="btn">⛶ 全屏</button>
+  <button id="fullBtn" class="btn">⛶ 全屏</button>
 </div>
 <nav id="channels" class="channels" aria-label="频道"></nav>
 <!-- debug-only controls used by player.js -->
 <div class="hidden">
   <span id="status"></span><select id="decoder"><option value="auto">auto</option><option value="wasm">wasm</option></select>
-  <select id="net"><option value="0">0</option></select><button id="qoeToggle"></button><div id="log"></div>
+  <select id="net"><option value="0">0</option></select><button id="qoeToggle"></button><div id="log"></div><button id="fsBtn"></button>
 </div>
 <script type="module" src="player.js"></script>
 <script type="module">
@@ -103,6 +123,59 @@
     } catch (e) { /* keep the last list */ }
   }
   loadChannels(); setInterval(loadChannels, 5000);
+
+  // ---- fullscreen ----
+  const stage = $('stage');
+  const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const canNativeFs = !!(stage.requestFullscreen || stage.webkitRequestFullscreen);
+  const isFull = () => !!fsEl() || document.body.classList.contains('pseudo-fs');
+  const relayout = () => requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));  // canvas follows its box
+  async function enterFull() {
+    if (canNativeFs) {
+      try {
+        await (stage.requestFullscreen ? stage.requestFullscreen({ navigationUI: 'hide' }) : stage.webkitRequestFullscreen());
+        if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {});
+        return;
+      } catch (e) { /* fall back to the page-filling mode */ }
+    }
+    document.body.classList.add('pseudo-fs'); relayout(); showUi();
+  }
+  function exitFull() {
+    if (fsEl()) Promise.resolve().then(() => (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen())).catch(() => {});
+    if (screen.orientation && screen.orientation.unlock) try { screen.orientation.unlock(); } catch (e) {}
+    document.body.classList.remove('pseudo-fs'); relayout();
+  }
+  $('fullBtn').addEventListener('click', () => (isFull() ? exitFull() : enterFull()));
+  $('fsExit').addEventListener('click', (e) => { e.stopPropagation(); exitFull(); });
+  document.addEventListener('fullscreenchange', relayout);
+  document.addEventListener('webkitfullscreenchange', relayout);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('pseudo-fs')) exitFull(); });
+  stage.addEventListener('dblclick', () => (isFull() ? exitFull() : enterFull()));
+  // the exit button fades out after 3 s; a tap on the picture brings it back
+  let uiTimer = 0;
+  function showUi() { stage.classList.remove('idle-ui'); clearTimeout(uiTimer); uiTimer = setTimeout(() => stage.classList.add('idle-ui'), 3000); }
+  stage.addEventListener('pointerdown', showUi);
+  document.addEventListener('fullscreenchange', showUi);
+
+  // ---- keep the screen awake while the page is open and visible ----
+  let lock = null;
+  const ka = $('keepAwake');
+  async function keepAwake() {
+    if (document.hidden) return;
+    if ('wakeLock' in navigator && !lock) {
+      try { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => { lock = null; }); } catch (e) { lock = null; }
+    }
+    // fallback (and belt and braces on iOS, where the API exists in older Safari but does not hold in a tab):
+    // a silent looping 1-pixel video; play() needs a user gesture, so this is retried on every tap
+    if (!lock || /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+      if (ka.paused) ka.play().catch(() => {});
+    }
+  }
+  keepAwake();
+  document.addEventListener('visibilitychange', () => { if (document.hidden) ka.pause(); else keepAwake(); });
+  window.addEventListener('pageshow', keepAwake);
+  document.addEventListener('pointerdown', keepAwake, { capture: true });
+  document.addEventListener('keydown', keepAwake);
 
   setInterval(() => {
     const L = window.__live; if (!L) return;
