@@ -37,14 +37,10 @@
   .ch .sub { color: #8b949e; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ch .dot { width: 7px; height: 7px; }
   .dot.idle { background: #d29922; }
-  /* fullscreen: the real Fullscreen API where it exists (Android, desktop, iPad); on iPhone (no Fullscreen API for
-     non-video elements) the stage covers the viewport instead and is turned sideways while the phone is upright */
-  #stage:fullscreen { width: 100vw; height: 100vh; }
-  #stage:-webkit-full-screen { width: 100vw; height: 100vh; }
+  /* fullscreen (all devices, no Fullscreen API): the stage covers the page; while the screen is upright it is turned
+     sideways (90°) so the video fills it */
   .fs-exit { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); z-index: 5; width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; font-size: 20px; cursor: pointer; transition: opacity .3s; }
   .fs-exit { display: none; }
-  #stage:fullscreen .fs-exit { display: block; }
-  #stage:-webkit-full-screen .fs-exit { display: block; }
   body.pseudo-fs #stage .fs-exit { display: block; }
   #stage.idle-ui .fs-exit { opacity: 0; pointer-events: none; }
   body.pseudo-fs { overflow: hidden; }
@@ -124,38 +120,20 @@
   }
   loadChannels(); setInterval(loadChannels, 5000);
 
-  // ---- fullscreen ----
+  // ---- fullscreen: fill the page (rotated while upright, see CSS) ----
   const stage = $('stage');
-  const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
-  const canNativeFs = !!(stage.requestFullscreen || stage.webkitRequestFullscreen);
-  const isFull = () => !!fsEl() || document.body.classList.contains('pseudo-fs');
+  const isFull = () => document.body.classList.contains('pseudo-fs');
   const relayout = () => requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));  // canvas follows its box
-  async function enterFull() {
-    if (canNativeFs) {
-      try {
-        await (stage.requestFullscreen ? stage.requestFullscreen({ navigationUI: 'hide' }) : stage.webkitRequestFullscreen());
-        if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {});
-        return;
-      } catch (e) { /* fall back to the page-filling mode */ }
-    }
-    document.body.classList.add('pseudo-fs'); relayout(); showUi();
-  }
-  function exitFull() {
-    if (fsEl()) Promise.resolve().then(() => (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen())).catch(() => {});
-    if (screen.orientation && screen.orientation.unlock) try { screen.orientation.unlock(); } catch (e) {}
-    document.body.classList.remove('pseudo-fs'); relayout();
-  }
+  function enterFull() { document.body.classList.add('pseudo-fs'); relayout(); showUi(); }
+  function exitFull() { document.body.classList.remove('pseudo-fs'); relayout(); }
   $('fullBtn').addEventListener('click', () => (isFull() ? exitFull() : enterFull()));
   $('fsExit').addEventListener('click', (e) => { e.stopPropagation(); exitFull(); });
-  document.addEventListener('fullscreenchange', relayout);
-  document.addEventListener('webkitfullscreenchange', relayout);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('pseudo-fs')) exitFull(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isFull()) exitFull(); });
   stage.addEventListener('dblclick', () => (isFull() ? exitFull() : enterFull()));
   // the exit button fades out after 3 s; a tap on the picture brings it back
   let uiTimer = 0;
   function showUi() { stage.classList.remove('idle-ui'); clearTimeout(uiTimer); uiTimer = setTimeout(() => stage.classList.add('idle-ui'), 3000); }
   stage.addEventListener('pointerdown', showUi);
-  document.addEventListener('fullscreenchange', showUi);
 
   // ---- keep the screen awake while the page is open and visible ----
   let lock = null;
