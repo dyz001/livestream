@@ -24,6 +24,7 @@ const WASM_START_MAX_TIER = 2; // CPU decode: start capped at 720p, the headroom
 const t0 = nowAbs();
 const qs0 = new URLSearchParams(location.search);
 let decoderMode = qs0.get('decoder') === 'wasm' ? 'wasm' : 'auto';   // 'auto' = WebCodecs first, per-track WASM fallback
+const RELIVE_ON = qs0.get('relive') !== '0'; // ?relive=0: old behaviour, for comparison tests
 const DEC_LABEL = { webcodecs: 'WebCodecs', wasm: 'WASM 软解', none: '-' };
 const sessionId = (self.crypto && crypto.randomUUID) ? crypto.randomUUID() : 's-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
 
@@ -260,7 +261,7 @@ function frame() {
   // Media held up in network queues (Cloudflare edge, carrier buffers) is invisible to the gateway's backlog check
   // (the proxy accepts data at once) and to the local-buffer check (it has not arrived yet). Act on the real
   // gateway->screen latency: if it stays high, reconnect, which throws the queued data away and rejoins at the live edge.
-  if (st.clockSynced && st.latencyMs > RELIVE_LATENCY_MS && !document.hidden) {
+  if (RELIVE_ON && st.clockSynced && st.latencyMs > RELIVE_LATENCY_MS && !document.hidden) {
     const n = performance.now();
     if (!st.highLatSince) st.highLatSince = n;
     else if (n - st.highLatSince > RELIVE_AFTER_MS && n - st.lastReliveAt > RELIVE_COOLDOWN_MS) {
@@ -380,6 +381,11 @@ ui.decoder.addEventListener('change', () => {
   sendDecoders();
 });
 ui.net.addEventListener('change', () => worker.postMessage({ type: 'throttle', kbps: Number(ui.net.value) }));
+// network-queue simulator (debug page only; also ?netq=<kbps> on either page)
+const netqSel = $('netq'), netq0 = Number(qs0.get('netq')) || 0;
+const setNetq = (k) => { worker.postMessage({ type: 'netq', kbps: k }); logLine(k ? '网络排队模拟: ' + k + ' kbps (网关看不到积压)' : '网络排队模拟: 关闭', k ? 'warn' : 'ok'); };
+if (netqSel) netqSel.addEventListener('change', () => setNetq(Number(netqSel.value)));
+if (netq0) { if (netqSel) netqSel.value = String(netq0); setNetq(netq0); }
 ui.qoeToggle.addEventListener('click', () => { ui.overlay.hidden = !ui.overlay.hidden; updateOverlay(); });
 $('fsBtn').addEventListener('click', () => { const s = $('stage'); (document.fullscreenElement ? document.exitFullscreen() : (s.requestFullscreen ? s.requestFullscreen() : Promise.resolve())).catch(() => {}); });
 // Background: stop the stream entirely (no data, no audio). Foreground: reconnect at the live edge with a fresh

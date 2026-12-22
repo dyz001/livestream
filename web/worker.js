@@ -118,6 +118,9 @@ self.onmessage = async (e) => {
       case 'event':
         event(m.event, m.detail);
         break;
+      case 'netq':
+        setNetq(m.kbps);
+        break;
       case 'relive': { // media is stuck in network queues we cannot drain: drop this connection, rejoin at the live edge
         if (paused || !ws) break;
         event('relive', { latencyMs: m.latencyMs });
@@ -144,6 +147,27 @@ self.onmessage = async (e) => {
   }
 };
 
+// ---- test aid: network-queue simulator (debug page). Received data is handed to the player at `netqKbps` through an
+// unbounded queue, like a CDN edge in front of a slow phone: nothing is dropped and the gateway sees no backlog.
+// The queue belongs to the connection, so a reconnect throws it away exactly like the real network would.
+let netqKbps = 0, netq = [], netqSock = null, netqBudget = 0, netqTimer = 0;
+function deliver(sock, pkt) {
+  if (!netqKbps && !netq.length) { onPacket(pkt); return; }
+  if (sock !== netqSock) { netq = []; netqSock = sock; }
+  netq.push(pkt);
+}
+function drainNetq() {
+  if (netqSock !== ws) { netq = []; netqSock = ws; }
+  if (!netqKbps) { while (netq.length) onPacket(netq.shift()); netqBudget = 0; return; }
+  netqBudget = Math.min(netqBudget + netqKbps * 1000 / 8 / 50, 256 * 1024);
+  while (netq.length && netq[0].length <= netqBudget) { const p = netq.shift(); netqBudget -= p.length; onPacket(p); }
+}
+function setNetq(kbps) {
+  netqKbps = Math.max(0, Number(kbps) || 0);
+  if (netqKbps && !netqTimer) netqTimer = setInterval(drainNetq, 20);
+  event('netq', { kbps: netqKbps });
+}
+
 function connect() {
   if (paused || ws) return;
   const url = cfg.url + (cfg.url.indexOf('?') >= 0 ? '&' : '?') + 'tier=' + player.current_tier();
@@ -159,7 +183,8 @@ function connect() {
     startPings();
     if (!player.is_auto()) send({ type: 'switch', tier: player.current_tier(), reason: 'manual-reconnect' });
   };
-  ws.onmessage = (ev) => { if (typeof ev.data !== 'string') onPacket(new Uint8Array(ev.data)); };
+  const sock = ws;
+  ws.onmessage = (ev) => { if (typeof ev.data !== 'string') deliver(sock, new Uint8Array(ev.data)); };
   ws.onclose = () => {
     ws = null;
     clearInterval(pingTimer);
