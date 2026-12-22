@@ -11,6 +11,7 @@ const nowAbs = () => performance.timeOrigin + performance.now();
 const MIN_TARGET_MS = 220, MAX_TARGET_MS = 500;
 const FLOOR_MIN_MS = 120, FLOOR_MAX_MS = 400, FLOOR_SAFETY_MS = 40;
 const MAX_LATENCY_MS = 950;      // hard seek to the live edge only above this (burst after a major stall / reconnect)
+const RELIVE_LATENCY_MS = 2000, RELIVE_AFTER_MS = 2000, RELIVE_COOLDOWN_MS = 20000; // see the latency guard in frame()
 const JOIN_WINDOW_MS = 2000;     // right after joining, the cached-GOP burst is skipped straight to the live edge
 // gentle playback speed, proportional to the (smoothed) buffer error and quantized to 0.01 (audio is time-stretched
 // smoothly in the worklet, no clicks): catch up 1.02..1.07 above target+50ms, rebuild 0.98..0.94 below target-90ms
@@ -35,7 +36,7 @@ const st = {
   clockMode: 'none', tier: null, res: '', ws: 'connecting', server: {}, qoe: null, lastServerTs: 0, lastFragEnd: 0, latencyMs: NaN,
   hasAudio: false, targetMs: MIN_TARGET_MS, skipped: 0, joinSkipMs: 0,
   floorMs: MIN_TARGET_MS, jitterMs: NaN, fragMs: NaN, bufEma: null, bufEmaAt: 0,
-  clockOffsetMs: 0, rttMs: NaN, clockSynced: false, ingestLagMs: null, channel: null, channelTitle: '',
+  highLatSince: 0, lastReliveAt: -1e9, relives: 0, clockOffsetMs: 0, rttMs: NaN, clockSynced: false, ingestLagMs: null, channel: null, channelTitle: '',
 };
 
 function logLine(msg, cls) {
@@ -256,6 +257,18 @@ function frame() {
   st.stalled = !!st.firstFrameAt && performance.now() - st.lastRenderAt > 300;
   // gateway receive -> on screen, in the gateway's clock (offset from the WS ping/pong clock sync)
   if (st.lastServerTs && clock.started) st.latencyMs = (nowAbs() + st.clockOffsetMs - st.lastServerTs) + (st.lastFragEnd - t);
+  // Media held up in network queues (Cloudflare edge, carrier buffers) is invisible to the gateway's backlog check
+  // (the proxy accepts data at once) and to the local-buffer check (it has not arrived yet). Act on the real
+  // gateway->screen latency: if it stays high, reconnect, which throws the queued data away and rejoins at the live edge.
+  if (st.clockSynced && st.latencyMs > RELIVE_LATENCY_MS && !document.hidden) {
+    const n = performance.now();
+    if (!st.highLatSince) st.highLatSince = n;
+    else if (n - st.highLatSince > RELIVE_AFTER_MS && n - st.lastReliveAt > RELIVE_COOLDOWN_MS) {
+      st.lastReliveAt = n; st.highLatSince = 0; st.relives++;
+      logLine('延迟 ' + Math.round(st.latencyMs) + 'ms 持续过高 (网络排队): 重连到直播点', 'warn');
+      worker.postMessage({ type: 'relive', latencyMs: Math.round(st.latencyMs) });
+    }
+  } else st.highLatSince = 0;
 }
 requestAnimationFrame(frame);
 
@@ -331,7 +344,7 @@ function updateOverlay() {
     ['音画偏移(当前/平均)', fmt(q.avDriftMs, 0, 'ms') + ' / ' + fmt(q.avDriftAvgAbsMs, 0, 'ms') + '  时钟:' + st.clockMode],
     ['切换 ↑/↓', (q.switchesUp ?? 0) + ' / ' + (q.switchesDown ?? 0) + '  升档等待 ' + fmt((q.upgradeWaitMs || 0) / 1000, 0, 's')],
     ['ABR', q.abrReason || '-'],
-    ['错误 / 重连 / 追帧', (q.errors ?? 0) + ' / ' + (q.reconnects ?? 0) + ' / ' + st.catchups],
+    ['错误 / 重连 / 追帧', (q.errors ?? 0) + ' / ' + (q.reconnects ?? 0) + ' / ' + st.catchups + (st.relives ? ' (延迟重连 ' + st.relives + ')' : '')],
   ];
   ui.overlay.innerHTML = rows.map((r) => '<div><span>' + r[0] + '</span><b>' + String(r[1]).replace(/</g, '&lt;') + '</b></div>').join('');
 }

@@ -431,7 +431,9 @@ class Client {
     this.channel.clients.delete(this);
     this.queue = [];
     if (!this.socket.destroyed) this.socket.destroy();
-    log('[viewer ' + this.id + '] disconnected');
+    const q = this.qoe; // last QoE report, kept in the log so a viewer's complaint can be checked later
+    log('[viewer ' + this.id + '] disconnected after ' + Math.round((Date.now() - this.connectedAt) / 1000) + 's' + (q ? ' tier=' + this.tier + ' stalls=' + q.stalls + ' stallMs=' + Math.round(q.stallMs || 0) +
+      ' latencyMs=' + (q.latencyMs == null ? '-' : Math.round(q.latencyMs)) + ' dropped=' + this.dropped : ''));
   }
 }
 
@@ -447,6 +449,7 @@ function recordQoe(sessionId, data, meta) {
 function recordEvent(sessionId, event, detail) {
   events.push({ t: Date.now(), sessionId, event: String(event).slice(0, 64), detail: detail === undefined ? null : JSON.parse(JSON.stringify(detail)) });
   if (events.length > 200) events.shift();
+  if (event === 'relive' || event === 'error') log('[event ' + sessionId.slice(0, 8) + '] ' + event + ' ' + JSON.stringify(detail === undefined ? null : detail).slice(0, 200));
 }
 
 // ---------------------------------------------------------------- metrics

@@ -118,6 +118,16 @@ self.onmessage = async (e) => {
       case 'event':
         event(m.event, m.detail);
         break;
+      case 'relive': { // media is stuck in network queues we cannot drain: drop this connection, rejoin at the live edge
+        if (paused || !ws) break;
+        event('relive', { latencyMs: m.latencyMs });
+        const old = ws, closed = old.onclose;
+        old.onmessage = null; old.onclose = null; // the close handshake may wait behind the stuck data: do not wait for it
+        try { old.close(); } catch (e) { /* ignore */ }
+        reconnectDelay = 200;
+        closed();
+        break;
+      }
       case 'pause':
         paused = true;
         if (ws) ws.close(); // onclose sees `paused`: no reconnect
