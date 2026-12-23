@@ -10,7 +10,11 @@ function acceptUpgrade(req, socket) {
     return false;
   }
   const accept = crypto.createHash('sha1').update(key + GUID).digest('base64');
-  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+  // The page may offer the /ws access token as a subprotocol ("lsauth.<hex>", checked by nginx) because some Safari
+  // versions (iOS 16) send no cookies on the WebSocket handshake. Browsers fail the connection unless the server
+  // selects one of the offered subprotocols, so echo it.
+  const proto = String(req.headers['sec-websocket-protocol'] || '').split(',').map((s) => s.trim()).find((s) => /^lsauth\.[0-9a-f]{1,128}$/.test(s));
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + (proto ? '\r\nSec-WebSocket-Protocol: ' + proto : '') + '\r\n\r\n');
   socket.setNoDelay(true);
   return true;
 }

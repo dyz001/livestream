@@ -176,7 +176,7 @@ function connect() {
   const tier = player.rejoin_tier(nowAbs(), reliveNext); reliveNext = false;
   const url = cfg.url + (cfg.url.indexOf('?') >= 0 ? '&' : '?') + 'tier=' + tier;
   const t0 = nowAbs();
-  ws = new WebSocket(url);
+  ws = cfg.token ? new WebSocket(url, ['lsauth.' + cfg.token]) : new WebSocket(url); // token: see gateway/ws.js acceptUpgrade
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     reconnectDelay = 500;
