@@ -185,7 +185,7 @@ function connect() {
     opened = true; failedOpens = 0;
     reconnectDelay = 500;
     player.qoe_ws_open(nowAbs());
-    post({ type: 'status', ws: 'open', connectMs: nowAbs() - t0 });
+    post({ type: 'status', ws: 'open', connectMs: nowAbs() - t0, host: base.replace(/^wss?:\/\/([^/?]+).*/, '$1') });
     if (throttleKbps) send({ type: 'throttle', kbps: throttleKbps });
     resetJitter(true);
     startPings();

@@ -109,8 +109,8 @@ worker.onmessage = (e) => {
   switch (m.type) {
     case 'ready': logLine('Rust WASM core v' + m.version + ' ready; renderer=' + renderer.describe()); break;
     case 'status':
-      st.ws = m.ws;
-      logLine('WebSocket ' + m.ws + (m.connectMs ? ' (' + m.connectMs.toFixed(0) + 'ms)' : ''), m.ws === 'open' ? '' : 'warn');
+      st.ws = m.ws; if (m.host) st.wsHost = m.host; // the host the video actually comes from (direct or Cloudflare)
+      logLine('WebSocket ' + m.ws + (m.host ? ' ' + m.host : '') + (m.connectMs ? ' (' + m.connectMs.toFixed(0) + 'ms)' : ''), m.ws === 'open' ? '' : 'warn');
       break;
     case 'init':
       st.tier = m.tier;
@@ -427,7 +427,7 @@ window.addEventListener('pageshow', () => { if (!document.hidden) leaveBackgroun
   // /ws access token (nginx), sent as a WebSocket subprotocol: iOS 16 Safari sends no cookies on the handshake.
   // Not served (local dev) -> no token, the cookie or no auth applies. The same response's X-WS-Direct header names a
   // media host that bypasses Cloudflare (its edge queues the stream unseen): the worker tries it first, then wsUrl.
-  const tok = Promise.race([fetch('/api/wstoken', { cache: 'no-store', credentials: 'same-origin' })
+  const tok = Promise.race([fetch(location.origin + '/api/wstoken', { cache: 'no-store', credentials: 'same-origin' }) // origin: a page opened as https://user:pass@host/ makes a relative URL carry the credentials, which fetch() rejects
     .then((r) => (r.ok ? r.text().then((t) => ({ t, direct: r.headers.get('X-WS-Direct') || '' })) : { t: '' })), new Promise((r) => setTimeout(() => r({ t: '' }), 2000))]).catch(() => ({ t: '' }));
   tok.then(({ t, direct }) => {
     const token = /^[0-9a-f]{8,128}$/.test(t.trim()) ? t.trim() : '';
