@@ -449,7 +449,7 @@ function recordQoe(sessionId, data, meta) {
 function recordEvent(sessionId, event, detail) {
   events.push({ t: Date.now(), sessionId, event: String(event).slice(0, 64), detail: detail === undefined ? null : JSON.parse(JSON.stringify(detail)) });
   if (events.length > 200) events.shift();
-  if (event === 'relive' || event === 'error') log('[event ' + sessionId.slice(0, 8) + '] ' + event + ' ' + JSON.stringify(detail === undefined ? null : detail).slice(0, 200));
+  if (event === 'relive' || event === 'error' || event === 'ws-fallback') log('[event ' + sessionId.slice(0, 8) + '] ' + event + ' ' + JSON.stringify(detail === undefined ? null : detail).slice(0, 200));
 }
 
 // ---------------------------------------------------------------- metrics
@@ -584,7 +584,7 @@ function onUpgrade(req, socket) {
   clients.add(c);
   c.channel.clients.add(c);
   c.channel.lastViewerAt = Date.now();
-  log('[viewer ' + c.id + '] connected ' + c.ip + ' ch=' + c.channel.name + ' tier=' + c.tier);
+  log('[viewer ' + c.id + '] connected ' + c.ip + ' via ' + String(req.headers.host || '-').slice(0, 64) + ' ch=' + c.channel.name + ' tier=' + c.tier);
 }
 
 const server = http.createServer(handler);

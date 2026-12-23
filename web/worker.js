@@ -3,7 +3,7 @@ import init, { Player, core_version } from './pkg/wasm_player.js';
 
 const nowAbs = () => performance.timeOrigin + performance.now();
 let lastDecoders = '';
-let player = null, ws = null, cfg = null, sessionId = '', reconnectDelay = 500, throttleKbps = 0, lastQoeSent = 0;
+let player = null, ws = null, cfg = null, urlIdx = 0, failedOpens = 0, sessionId = '', reconnectDelay = 500, throttleKbps = 0, lastQoeSent = 0;
 const post = (m, transfer) => self.postMessage(m, transfer || []);
 
 // ---- clock sync (NTP style, over the WS ping/pong the gateway already answers): server clock = client clock + offset.
@@ -174,11 +174,15 @@ function connect() {
   // join at the tier ABR wants, not the one still arriving (a pending downgrade waits behind queued data);
   // after a latency reconnect also one tier lower
   const tier = player.rejoin_tier(nowAbs(), reliveNext); reliveNext = false;
-  const url = cfg.url + (cfg.url.indexOf('?') >= 0 ? '&' : '?') + 'tier=' + tier;
+  // cfg.urls: [direct host (no Cloudflare), the page's own host]; 2 failed opens in a row on one -> the next, for good
+  const base = (cfg.urls && cfg.urls[urlIdx]) || cfg.url;
+  const url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'tier=' + tier;
   const t0 = nowAbs();
+  let opened = false;
   ws = cfg.token ? new WebSocket(url, ['lsauth.' + cfg.token]) : new WebSocket(url); // token: see gateway/ws.js acceptUpgrade
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
+    opened = true; failedOpens = 0;
     reconnectDelay = 500;
     player.qoe_ws_open(nowAbs());
     post({ type: 'status', ws: 'open', connectMs: nowAbs() - t0 });
@@ -196,6 +200,11 @@ function connect() {
       post({ type: 'status', ws: 'paused' });
       post({ type: 'reset', reason: 'paused (background)' });
       return;
+    }
+    if (!opened && cfg.urls && urlIdx < cfg.urls.length - 1 && ++failedOpens >= 2) {
+      urlIdx++; failedOpens = 0; reconnectDelay = 200;
+      event('ws-fallback', { from: base, to: cfg.urls[urlIdx] });
+      post({ type: 'log', level: 'warn', msg: '无法连接 ' + base + '，改用 ' + cfg.urls[urlIdx] });
     }
     post({ type: 'status', ws: 'closed' });
     post({ type: 'reset', reason: 'reconnect' });

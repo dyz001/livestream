@@ -421,11 +421,20 @@ window.addEventListener('pageshow', () => { if (!document.hidden) leaveBackgroun
   const qs = new URLSearchParams(location.search);
   const tier = qs.has('tier') ? Number(qs.get('tier')) : 0; // new viewers start at 360p (smallest GOP burst), ABR upgrades
   const ch = qs.get('ch'); // channel (one per published session); none = the gateway's default channel
-  const wsUrl = (qs.get('ws') || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws')) + (ch ? '?ch=' + encodeURIComponent(ch) : '');
+  // ?ws=<url> forces a WebSocket URL; ?ws=cf forces the page's own host (through Cloudflare), skipping the direct host
+  const wsParam = qs.get('ws'), chQ = ch ? '?ch=' + encodeURIComponent(ch) : '';
+  const wsUrl = (wsParam && wsParam !== 'cf' ? wsParam : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws') + chQ;
   // /ws access token (nginx), sent as a WebSocket subprotocol: iOS 16 Safari sends no cookies on the handshake.
-  // Not served (local dev) -> no token, the cookie or no auth applies.
-  const tok = Promise.race([fetch('/api/wstoken', { cache: 'no-store', credentials: 'same-origin' }).then((r) => (r.ok ? r.text() : '')), new Promise((r) => setTimeout(() => r(''), 2000))]).catch(() => '');
-  tok.then((t) => worker.postMessage({ type: 'start', url: wsUrl, tier, t0, sessionId, token: /^[0-9a-f]{8,128}$/.test(t.trim()) ? t.trim() : '' }));
+  // Not served (local dev) -> no token, the cookie or no auth applies. The same response's X-WS-Direct header names a
+  // media host that bypasses Cloudflare (its edge queues the stream unseen): the worker tries it first, then wsUrl.
+  const tok = Promise.race([fetch('/api/wstoken', { cache: 'no-store', credentials: 'same-origin' })
+    .then((r) => (r.ok ? r.text().then((t) => ({ t, direct: r.headers.get('X-WS-Direct') || '' })) : { t: '' })), new Promise((r) => setTimeout(() => r({ t: '' }), 2000))]).catch(() => ({ t: '' }));
+  tok.then(({ t, direct }) => {
+    const token = /^[0-9a-f]{8,128}$/.test(t.trim()) ? t.trim() : '';
+    const urls = token && !wsParam && /^wss:\/\/[\w.-]+(:\d+)?\/ws$/.test(direct || '') ? [direct + chQ, wsUrl] : [wsUrl];
+    if (urls.length > 1) logLine('直连 ' + urls[0] + ' (不经 Cloudflare)，失败时改用 ' + wsUrl);
+    worker.postMessage({ type: 'start', url: urls[0], urls, tier, t0, sessionId, token });
+  });
   logLine('session ' + sessionId.slice(0, 8) + ' -> ' + wsUrl + '  (静音自动播放，点击画面开启声音)');
 })();
 
