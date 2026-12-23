@@ -545,6 +545,13 @@ function handler(req, res) {
     });
   }
   if (p === '/healthz') return sendJson(res, 200, { ok: true, uptimeSec: Math.round((Date.now() - startedAt) / 1000) });
+  // /ws token for the page (see deploy/nginx): nginx puts it in X-LS-Token only after basic auth has passed; nginx's own
+  // `return` would answer before the auth check, i.e. to anyone. Without nginx (local dev) there is no token: 404.
+  if (p === '/api/wstoken') {
+    const t = String(req.headers['x-ls-token'] || '');
+    if (!/^[0-9a-f]{8,128}$/.test(t)) { res.writeHead(404, { 'Cache-Control': 'no-store' }); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); return res.end(t);
+  }
   if (p === '/api/metrics') return sendJson(res, 200, metrics(url.searchParams.get('ch')));
   if (p === '/api/tiers') return sendJson(res, 200, (getChannel(String(url.searchParams.get('ch') || '')) || defaultChannel()).tiers.map(publicTier));
   if (p === '/api/channels' && req.method === 'GET') {

@@ -5,6 +5,8 @@ const nowAbs = () => performance.timeOrigin + performance.now();
 let lastDecoders = '';
 let player = null, ws = null, cfg = null, urlIdx = 0, failedOpens = 0, sessionId = '', reconnectDelay = 500, throttleKbps = 0, lastQoeSent = 0;
 const post = (m, transfer) => self.postMessage(m, transfer || []);
+// uncaught errors (timers, socket callbacks) also go to the gateway log, which is the only place to see them on a phone
+self.addEventListener('error', (e) => { try { event('error', { where: 'uncaught', msg: String(e.message || e).slice(0, 300), at: (e.filename || '').split('/').pop() + ':' + e.lineno }); } catch {} });
 
 // ---- clock sync (NTP style, over the WS ping/pong the gateway already answers): server clock = client clock + offset.
 // Needed for a correct gateway->screen latency on devices whose wall clock is not the gateway's.
@@ -221,8 +223,12 @@ function onPacket(u8) {
   onMediaArrival(u8, now);
   try { evs = player.push_packet(u8, now); }
   catch (err) {
-    player.qoe_error(String(err));
-    post({ type: 'log', level: 'warn', msg: 'packet: ' + err });
+    // report the original error first: if the Rust code trapped (a panic / out of memory), the Player stays borrowed
+    // and every later call throws "recursive use of an object", which would hide this one
+    const msg = String(err) + (err && err.stack ? ' @ ' + String(err.stack).split('\n').slice(0, 3).join(' | ') : '');
+    post({ type: 'log', level: 'warn', msg: 'packet: ' + msg });
+    event('error', { where: 'push_packet', msg: msg.slice(0, 400), len: u8.length, type: u8[0] });
+    try { player.qoe_error(String(err)); } catch {}
     return;
   }
   const samples = [], transfer = [];
