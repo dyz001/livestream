@@ -127,7 +127,7 @@ self.onmessage = async (e) => {
         const old = ws, closed = old.onclose;
         old.onmessage = null; old.onclose = null; // the close handshake may wait behind the stuck data: do not wait for it
         try { old.close(); } catch (e) { /* ignore */ }
-        reconnectDelay = 200;
+        reconnectDelay = 200; reliveNext = true;
         closed();
         break;
       }
@@ -150,6 +150,7 @@ self.onmessage = async (e) => {
 // ---- test aid: network-queue simulator (debug page). Received data is handed to the player at `netqKbps` through an
 // unbounded queue, like a CDN edge in front of a slow phone: nothing is dropped and the gateway sees no backlog.
 // The queue belongs to the connection, so a reconnect throws it away exactly like the real network would.
+let reliveNext = false;
 let netqKbps = 0, netq = [], netqSock = null, netqBudget = 0, netqTimer = 0;
 function deliver(sock, pkt) {
   if (!netqKbps && !netq.length) { onPacket(pkt); return; }
@@ -170,7 +171,10 @@ function setNetq(kbps) {
 
 function connect() {
   if (paused || ws) return;
-  const url = cfg.url + (cfg.url.indexOf('?') >= 0 ? '&' : '?') + 'tier=' + player.current_tier();
+  // join at the tier ABR wants, not the one still arriving (a pending downgrade waits behind queued data);
+  // after a latency reconnect also one tier lower
+  const tier = player.rejoin_tier(nowAbs(), reliveNext); reliveNext = false;
+  const url = cfg.url + (cfg.url.indexOf('?') >= 0 ? '&' : '?') + 'tier=' + tier;
   const t0 = nowAbs();
   ws = new WebSocket(url);
   ws.binaryType = 'arraybuffer';

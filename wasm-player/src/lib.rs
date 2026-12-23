@@ -190,6 +190,10 @@ impl Player {
     pub fn request_manual(&mut self, tier: u8, now_ms: f64) {
         self.abr.commit(tier.min(abr::TOP_TIER), now_ms, "manual");
     }
+    /// Tier to connect / reconnect at (see `Abr::rejoin_tier`); `relive` = reconnect because media piled up in the network.
+    pub fn rejoin_tier(&mut self, now_ms: f64, relive: bool) -> u8 {
+        self.abr.rejoin_tier(now_ms, relive)
+    }
     pub fn current_tier(&self) -> u8 {
         self.abr.current
     }

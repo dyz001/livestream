@@ -187,6 +187,28 @@ impl Abr {
         self.last_reason = reason.to_string();
     }
 
+    /// Tier to (re)connect at. A switch the gateway has not delivered yet is honoured: on a slow link the new tier's
+    /// data waits behind the old tier's in network queues, so `current` still names the tier that was too heavy.
+    /// After a latency reconnect (`relive`: media piled up in the network) auto mode also steps one tier down unless a
+    /// downgrade is already pending, and backs upgrades off like after a failed upgrade.
+    pub fn rejoin_tier(&mut self, now: f64, relive: bool) -> u8 {
+        if !self.auto {
+            return self.pending.unwrap_or(self.current);
+        }
+        let mut t = self.pending.map_or(self.current, |p| p.min(self.current));
+        if relive {
+            if t == self.current {
+                t = t.saturating_sub(1);
+            }
+            self.upgrade_wait_ms = (self.upgrade_wait_ms * 2.0).min(self.cfg.upgrade_backoff_max_ms);
+        }
+        t = t.min(self.max_tier);
+        if t != self.current {
+            self.commit(t, now, if relive { "down: rejoin after network backlog" } else { "rejoin at pending tier" });
+        }
+        t
+    }
+
     /// The gateway delivered the new tier's init segment: switch is complete.
     pub fn on_tier_active(&mut self, tier: u8, now: f64) {
         if tier != self.current {
@@ -344,6 +366,23 @@ mod tests {
         abr.set_buffer(20.0);
         let d = abr.decide(t + 10.0).unwrap();
         assert!(d.to < 2 && d.reason.contains("low-buffer"));
+    }
+
+    #[test]
+    fn rejoin_honours_pending_downgrade_and_relive_steps_down() {
+        let mut abr = Abr::new(2, AbrConfig::default());
+        abr.commit(0, 1000.0, "down"); // decided 360p, still receiving 720p
+        assert_eq!(abr.rejoin_tier(2000.0, false), 0);
+        let mut abr = Abr::new(2, AbrConfig::default());
+        let w = abr.upgrade_wait_ms;
+        assert_eq!(abr.rejoin_tier(2000.0, true), 1, "latency reconnect steps one tier down");
+        assert_eq!(abr.upgrade_wait_ms, w * 2.0, "and backs upgrades off");
+        let mut abr = Abr::new(0, AbrConfig::default());
+        assert_eq!(abr.rejoin_tier(2000.0, true), 0, "never below the lowest tier");
+        let mut abr = Abr::new(1, AbrConfig::default());
+        abr.auto = false;
+        abr.commit(3, 1000.0, "manual");
+        assert_eq!(abr.rejoin_tier(2000.0, true), 3, "manual choice is kept");
     }
 
     #[test]

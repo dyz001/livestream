@@ -11,7 +11,7 @@ const nowAbs = () => performance.timeOrigin + performance.now();
 const MIN_TARGET_MS = 220, MAX_TARGET_MS = 500;
 const FLOOR_MIN_MS = 120, FLOOR_MAX_MS = 400, FLOOR_SAFETY_MS = 40;
 const MAX_LATENCY_MS = 950;      // hard seek to the live edge only above this (burst after a major stall / reconnect)
-const RELIVE_LATENCY_MS = 2000, RELIVE_AFTER_MS = 2000, RELIVE_COOLDOWN_MS = 20000; // see the latency guard in frame()
+const RELIVE_LATENCY_MS = 2000, RELIVE_AFTER_MS = 2000, RELIVE_COOLDOWN_MS = 8000; // see the latency guard in frame()
 const JOIN_WINDOW_MS = 2000;     // right after joining, the cached-GOP burst is skipped straight to the live edge
 // gentle playback speed, proportional to the (smoothed) buffer error and quantized to 0.01 (audio is time-stretched
 // smoothly in the worklet, no clicks): catch up 1.02..1.07 above target+50ms, rebuild 0.98..0.94 below target-90ms
