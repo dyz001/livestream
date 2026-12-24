@@ -14,10 +14,25 @@ function sameBytes(a, b) {
   return true;
 }
 
-const SOFT_WORKER_URL = new URL('./soft-decoder-worker.js', import.meta.url);
+/** Module workers (Safari >= 15). Older Safari ignores { type: 'module' } and the worker dies silently on `import`. */
+export const MODULE_WORKERS = (() => {
+  if (typeof location !== 'undefined' && /[?&]worker=classic\b/.test(location.search)) return false; // test the legacy path
+  let read = false;
+  try {
+    const u = URL.createObjectURL(new Blob([''], { type: 'text/javascript' }));
+    new Worker(u, { get type() { read = true; return 'module'; } }).terminate();
+    URL.revokeObjectURL(u);
+  } catch {}
+  return read;
+})();
+/** Starts one of the player's workers (name = 'worker' | 'soft-decoder-worker') from the directory baseUrl:
+ *  the ES module, or without module workers its classic copy pkg-legacy/<name>-classic.js (plain-MVP WASM, scripts/build-classic-workers.mjs). */
+export function startWorker(name, baseUrl = import.meta.url) {
+  return MODULE_WORKERS ? new Worker(new URL(name + '.js', baseUrl), { type: 'module' }) : new Worker(new URL('pkg-legacy/' + name + '-classic.js', baseUrl));
+}
 /** Spawns a pure-Rust WASM software decoder worker (soft-decoder-worker.js). */
 export function createSoftWorker(onMessage) {
-  const w = new Worker(SOFT_WORKER_URL, { type: 'module' });
+  const w = startWorker('soft-decoder-worker');
   w.onmessage = (e) => onMessage(e.data);
   w.onerror = (e) => { e.preventDefault(); onMessage({ type: 'error', gen: -1, fatal: true, message: 'soft decoder worker: ' + (e.message || 'failed to load') }); };
   return w;

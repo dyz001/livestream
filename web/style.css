@@ -11,7 +11,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 12px; }
 @keyframes pulse { 50% { transform: translateX(-50%) scale(1.05); } }
 .qoe { position: absolute; top: 10px; right: 10px; width: min(430px, 70%); max-height: calc(100% - 20px); overflow: auto; background: rgba(13,17,23,.82); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: 12px/1.6 ui-monospace, Consolas, monospace; }
 .qoe div { display: flex; justify-content: space-between; gap: 10px; } .qoe span { color: var(--muted); white-space: nowrap; } .qoe b { font-weight: normal; text-align: right; word-break: break-all; }
-.error { position: absolute; inset: auto 10px 70px 10px; background: rgba(248,81,73,.9); padding: 10px; border-radius: 6px; }
+.error { position: absolute; left: 10px; right: 10px; bottom: 70px; background: rgba(248,81,73,.9); padding: 10px; border-radius: 6px; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 0; }
 .status { flex: 1 1 200px; color: var(--muted); }
 select, .btn { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer; text-decoration: none; }

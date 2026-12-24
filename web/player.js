@@ -1,9 +1,10 @@
 // Main thread: WebGL rendering + audio + A/V clock + UI. All network/demux/ABR/QoE work is in worker.js (Rust/WASM).
-import { VideoPipeline, WebGLRenderer } from './webgl-renderer.js';
+import { VideoPipeline, WebGLRenderer, startWorker, MODULE_WORKERS } from './webgl-renderer.js';
 import { AudioPlayer } from './audio-player.js';
 
 const $ = (id) => document.getElementById(id);
-const nowAbs = () => performance.timeOrigin + performance.now();
+const TIME_ORIGIN = performance.timeOrigin || Date.now() - performance.now(); // no timeOrigin before Safari 15
+const nowAbs = () => TIME_ORIGIN + performance.now();
 // Jitter buffer kept behind the newest received frame is DYNAMIC (stability first):
 //   join at 220ms; stall / underrun / ABR downgrade -> +120ms up to MAX (500ms);
 //   8s+ without trouble -> step down every 1.5s to an ADAPTIVE FLOOR = fragment duration + measured arrival
@@ -100,7 +101,8 @@ const video = new VideoPipeline({
 if (!VideoPipeline.supported()) showError('此浏览器既不支持 WebCodecs 也不支持 WebAssembly，无法播放。');
 else if (!VideoPipeline.webcodecsSupported()) logLine('WebCodecs 不可用（非安全上下文或旧浏览器）→ 使用 WASM 软解 (rust_h264)', 'warn');
 
-const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+const worker = startWorker('worker', import.meta.url);
+if (!MODULE_WORKERS) logLine('浏览器不支持 module Worker（Safari < 15）→ 使用 classic Worker', 'warn');
 worker.onerror = (e) => showError('Worker 加载失败: ' + (e.message || e));
 
 let pendingInitAudio = null;

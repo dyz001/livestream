@@ -52,7 +52,7 @@ OBS ──SRT(8890/udp) 或 RTMP(1935)──▶ MediaMTX ──RTSP(8554, 容器
 | 日志 | `docker compose logs -f gateway transcoder` |
 | 只重建网关 / 转码器 | `docker compose up -d --build gateway` ；`docker compose up -d --build transcoder` |
 | 停止 | `docker compose down` |
-| 重编 Rust WASM（含 cargo test；macOS 用 `sh scripts/build-wasm.sh`；必须用脚本：WASM 以 MVP 目标重编 std，否则 Safari 15 崩溃，见 LAG_FIXES #7） | `$env:RUSTUP_USE_CURL="1"; $env:CARGO_HTTP_CHECK_REVOKE="false"; scripts\build-wasm.ps1` （脚本内已设 CARGO_HTTP_CHECK_REVOKE 并把 `%USERPROFILE%\.cargo\bin` 加进 PATH；RUSTUP_USE_CURL=1 用于 rustup 下载组件/target 时规避 Windows 证书吊销检查失败） |
+| 重编 Rust WASM（含 cargo test；macOS 用 `sh scripts/build-wasm.sh`；必须用脚本：WASM 以 MVP 目标重编 std，否则 Safari 15 崩溃，见 LAG_FIXES #7；脚本另编一份纯 MVP 的 `web/pkg-legacy/` 并生成 classic Worker，给没有 module Worker 的 Safari ≤ 14 用，`?worker=classic` 可在 Chrome 里强制走这条路径，见 LAG_FIXES #9） | `$env:RUSTUP_USE_CURL="1"; $env:CARGO_HTTP_CHECK_REVOKE="false"; scripts\build-wasm.ps1` （脚本内已设 CARGO_HTTP_CHECK_REVOKE 并把 `%USERPROFILE%\.cargo\bin` 加进 PATH；RUSTUP_USE_CURL=1 用于 rustup 下载组件/target 时规避 Windows 证书吊销检查失败） |
 | 重编 Cocos 3.8.8（web-mobile） | `scripts\build-cocos.ps1`；macOS：`sh scripts/build-cocos.sh`（编辑器 `/Applications/Cocos/Creator/3.8.8/`，约 30s）（**CLI 退出码 36 = 构建成功**；输出 `cocos-demo\build\web-mobile`，经只读卷映射到 `/cocos/`，刷新浏览器即可，无需重启容器；编辑器路径可用 `$env:COCOS_CREATOR` 覆盖，默认 `C:\ProgramData\cocos\editors\Creator\3.8.8\CocosCreator.exe`） |
 | 端到端验证 | `scripts\verify.ps1` |
 | Cocos 单上下文验证（WebCodecs 路径） | `node tools/cocos-test.mjs http://localhost:8088 test auto` |
@@ -93,7 +93,7 @@ OBS ──SRT(8890/udp) 或 RTMP(1935)──▶ MediaMTX ──RTSP(8554, 容器
 
 1. 拷贝上述 3 个文件到目标工程对应目录。
 2. 在场景里新建节点：`UITransform`（设成视频区域大小）+ `Sprite`（SIMPLE/CUSTOM）+ `LiveStreamView`，把 `effect` 属性指向 `live-stream-yuv.effect`；Sprite 的 SpriteFrame 保持 `packable = false`。
-3. 页面必须能访问网关的 `worker.js`、`webgl-renderer.js`、`audio-player.js`、`audio-worklet.js`、`soft-decoder-worker.js`、`pkg/`：推荐同源部署（把游戏的 web 构建挂到网关 `/xxx/`，像 `/cocos/` 一样）；否则在 `LiveStreamView.baseUrl` / `wsUrl` 填网关地址（跨域需给网关加 CORS，module Worker 需同源或代理）。
+3. 页面必须能访问网关的 `worker.js`、`webgl-renderer.js`、`audio-player.js`、`audio-worklet.js`、`soft-decoder-worker.js`、`pkg/`、`pkg-legacy/`：推荐同源部署（把游戏的 web 构建挂到网关 `/xxx/`，像 `/cocos/` 一样）；否则在 `LiveStreamView.baseUrl` / `wsUrl` 填网关地址（跨域需给网关加 CORS，module Worker 需同源或代理）。
 4. 游戏 UI 直接放在视频节点之上/之下即可（视频就是普通 Sprite，可缩放、旋转、Mask、被遮挡）。
 5. 控制接口：`view.bridge.toggleMute()`（必须在用户点击里调用）、`setDecoder('auto'|'wasm')`、`setThrottle(kbps)`、`setQuality('auto'|0|1|2)`；状态在 `view.bridge.st` / `st.qoe`。
 6. 用 `tools/cocos-test.mjs` 的上下文计数钩子验证接入后依旧 `webglContextCount === 1`。

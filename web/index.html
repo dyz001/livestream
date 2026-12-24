@@ -13,7 +13,8 @@
   html, body { margin: 0; height: 100%; background: #000; color: #fff; font: 15px/1.4 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
   body { display: flex; flex-direction: column; }
   #stage { position: relative; flex: 1 1 auto; min-height: 0; background: #000; overflow: hidden; }
-  #video { width: 100%; height: 100%; display: block; object-fit: contain; }
+  /* absolute, not height:100%: Safari <= 14 resolves a % height inside a flex item to auto (video stuck at the top) */
+  #video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block; object-fit: contain; }
   .unmute { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); font-size: 17px; padding: 11px 22px; border-radius: 999px; border: 0; background: rgba(47,129,247,.92); color: #fff; cursor: pointer; }
   .error { position: absolute; left: 12px; right: 12px; bottom: 80px; background: rgba(248,81,73,.9); padding: 10px; border-radius: 6px; }
   .info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: #0d1117; border-top: 1px solid #30363d; }
@@ -24,6 +25,14 @@
   #clock { font: 700 20px ui-monospace, Menlo, Consolas, monospace; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: #8b949e; display: inline-block; align-self: center; }
   .dot.on { background: #3fb950; box-shadow: 0 0 6px #3fb950; }
+  /* no flex `gap` before Safari 14.1: margins instead where aspect-ratio (Safari 15) is missing too */
+  @supports not (aspect-ratio: 1) {
+    .info, .item, .channels, .ch, .ch .top { gap: 0; }
+    .info { padding-left: 7px; padding-right: 7px; }
+    .info > * { margin: 4px 9px; }
+    .item > * + *, .ch .top > * + * { margin-left: 6px; }
+    .ch + .ch { margin-left: 8px; }
+  }
   .spacer { flex: 1 1 auto; }
   select, button.btn { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer; }
   .hidden { display: none !important; }
@@ -45,9 +54,9 @@
   #stage.idle-ui .fs-exit { opacity: 0; pointer-events: none; }
   body.pseudo-fs { overflow: hidden; }
   body.pseudo-fs .info, body.pseudo-fs .channels { display: none; }
-  body.pseudo-fs #stage { position: fixed; inset: 0; z-index: 10; width: 100vw; height: 100vh; height: 100dvh; }
+  body.pseudo-fs #stage { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; width: 100vw; height: 100vh; height: 100dvh; }
   @media (orientation: portrait) {
-    body.pseudo-fs #stage { inset: auto; top: 50%; left: 50%; width: 100vh; width: 100dvh; height: 100vw; transform: translate(-50%, -50%) rotate(90deg); }
+    body.pseudo-fs #stage { right: auto; bottom: auto; top: 50%; left: 50%; width: 100vh; width: 100dvh; height: 100vw; transform: translate(-50%, -50%) rotate(90deg); }
   }
   #keepAwake { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; left: 0; top: 0; }
 </style>

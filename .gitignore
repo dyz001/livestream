@@ -1,5 +1,6 @@
 wasm-player/target/
 web/pkg/
+web/pkg-legacy/
 certs/*.pem
 certs-ca/
 

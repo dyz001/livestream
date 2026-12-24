@@ -1,7 +1,8 @@
 // Web Worker: owns the WebSocket, runs the Rust/WASM core (packet parsing, fMP4 demux, ABR, QoE).
 import init, { Player, core_version } from './pkg/wasm_player.js';
 
-const nowAbs = () => performance.timeOrigin + performance.now();
+const TIME_ORIGIN = performance.timeOrigin || Date.now() - performance.now(); // no timeOrigin before Safari 15
+const nowAbs = () => TIME_ORIGIN + performance.now();
 let lastDecoders = '';
 let player = null, ws = null, cfg = null, urlIdx = 0, failedOpens = 0, sessionId = '', reconnectDelay = 500, throttleKbps = 0, lastQoeSent = 0;
 const post = (m, transfer) => self.postMessage(m, transfer || []);
