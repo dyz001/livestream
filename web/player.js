@@ -3,8 +3,10 @@ import { VideoPipeline, WebGLRenderer, startWorker, MODULE_WORKERS } from './web
 import { AudioPlayer } from './audio-player.js';
 
 const $ = (id) => document.getElementById(id);
-const TIME_ORIGIN = performance.timeOrigin || Date.now() - performance.now(); // no timeOrigin before Safari 15
-const nowAbs = () => TIME_ORIGIN + performance.now();
+let TIME_ORIGIN = performance.timeOrigin || Date.now() - performance.now(); // no timeOrigin before Safari 15
+// performance.now() stops while the device sleeps (iOS, macOS) but the wall clock does not: once they part by > 1 s,
+// re-anchor on the wall clock, or a page back from the background shows a negative latency of minus the sleep time.
+const nowAbs = () => { const t = TIME_ORIGIN + performance.now(), w = Date.now(); if (w - t > 1000) { TIME_ORIGIN += w - t; return w; } return t; };
 // Jitter buffer kept behind the newest received frame is DYNAMIC (stability first):
 //   join at 220ms; stall / underrun / ABR downgrade -> +120ms up to MAX (500ms);
 //   8s+ without trouble -> step down every 1.5s to an ADAPTIVE FLOOR = fragment duration + measured arrival

@@ -1,8 +1,10 @@
 // Web Worker: owns the WebSocket, runs the Rust/WASM core (packet parsing, fMP4 demux, ABR, QoE).
 import init, { Player, core_version } from './pkg/wasm_player.js';
 
-const TIME_ORIGIN = performance.timeOrigin || Date.now() - performance.now(); // no timeOrigin before Safari 15
-const nowAbs = () => TIME_ORIGIN + performance.now();
+let TIME_ORIGIN = performance.timeOrigin || Date.now() - performance.now(); // no timeOrigin before Safari 15
+// performance.now() stops while the device sleeps (iOS, macOS) but the wall clock does not: once they part by > 1 s,
+// re-anchor on the wall clock, or a page back from the background shows a negative latency of minus the sleep time.
+const nowAbs = () => { const t = TIME_ORIGIN + performance.now(), w = Date.now(); if (w - t > 1000) { TIME_ORIGIN += w - t; return w; } return t; };
 let lastDecoders = '';
 let player = null, ws = null, cfg = null, urlIdx = 0, failedOpens = 0, sessionId = '', reconnectDelay = 500, throttleKbps = 0, lastQoeSent = 0;
 const post = (m, transfer) => self.postMessage(m, transfer || []);
@@ -31,6 +33,7 @@ function onPong(j) {
 }
 function startPings() {
   clearInterval(pingTimer); pingCount = 0; minRtt = Infinity; rttInflation = 0;
+  syncSamples.length = 0; // a new connection: samples from before (another route, a clock that slept) are stale
   sendPing();
   pingTimer = setInterval(() => { if (pingCount < 6 || pingCount % 2 === 0) sendPing(); else pingCount++; }, 500); // 6 quick, then every 1 s
 }
