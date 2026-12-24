@@ -53,7 +53,7 @@ OBS ──SRT(8890/udp) 或 RTMP(1935)──▶ MediaMTX ──RTSP(8554, 容器
 | 只重建网关 / 转码器 | `docker compose up -d --build gateway` ；`docker compose up -d --build transcoder` |
 | 停止 | `docker compose down` |
 | 重编 Rust WASM（含 cargo test；macOS 用 `sh scripts/build-wasm.sh`；必须用脚本：WASM 以 MVP 目标重编 std，否则 Safari 15 崩溃，见 LAG_FIXES #7） | `$env:RUSTUP_USE_CURL="1"; $env:CARGO_HTTP_CHECK_REVOKE="false"; scripts\build-wasm.ps1` （脚本内已设 CARGO_HTTP_CHECK_REVOKE 并把 `%USERPROFILE%\.cargo\bin` 加进 PATH；RUSTUP_USE_CURL=1 用于 rustup 下载组件/target 时规避 Windows 证书吊销检查失败） |
-| 重编 Cocos 3.8.8（web-mobile） | `scripts\build-cocos.ps1` （**CLI 退出码 36 = 构建成功**；输出 `cocos-demo\build\web-mobile`，经只读卷映射到 `/cocos/`，刷新浏览器即可，无需重启容器；编辑器路径可用 `$env:COCOS_CREATOR` 覆盖，默认 `C:\ProgramData\cocos\editors\Creator\3.8.8\CocosCreator.exe`） |
+| 重编 Cocos 3.8.8（web-mobile） | `scripts\build-cocos.ps1`；macOS：`sh scripts/build-cocos.sh`（编辑器 `/Applications/Cocos/Creator/3.8.8/`，约 30s）（**CLI 退出码 36 = 构建成功**；输出 `cocos-demo\build\web-mobile`，经只读卷映射到 `/cocos/`，刷新浏览器即可，无需重启容器；编辑器路径可用 `$env:COCOS_CREATOR` 覆盖，默认 `C:\ProgramData\cocos\editors\Creator\3.8.8\CocosCreator.exe`） |
 | 端到端验证 | `scripts\verify.ps1` |
 | Cocos 单上下文验证（WebCodecs 路径） | `node tools/cocos-test.mjs http://localhost:8088 test auto` |
 | Cocos 单上下文验证（WASM 软解路径） | `node tools/cocos-test.mjs http://localhost:8088 test wasm` |
