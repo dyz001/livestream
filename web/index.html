@@ -15,8 +15,8 @@
   #stage { position: relative; flex: 1 1 auto; min-height: 0; background: #000; overflow: hidden; }
   /* absolute, not height:100%: Safari <= 14 resolves a % height inside a flex item to auto (video stuck at the top) */
   #video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block; object-fit: contain; }
-  .unmute { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); font-size: 17px; padding: 11px 22px; border-radius: 999px; border: 0; background: rgba(47,129,247,.92); color: #fff; cursor: pointer; }
-  .error { position: absolute; left: 12px; right: 12px; bottom: 80px; background: rgba(248,81,73,.9); padding: 10px; border-radius: 6px; }
+  .unmute { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%) translateZ(0); font-size: 17px; padding: 11px 22px; border-radius: 999px; border: 0; background: rgba(47,129,247,.92); color: #fff; cursor: pointer; }
+  .error { position: absolute; left: 12px; right: 12px; bottom: 80px; transform: translateZ(0); background: rgba(248,81,73,.9); padding: 10px; border-radius: 6px; }
   .info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: #0d1117; border-top: 1px solid #30363d; }
   .item { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
   .item span { color: #8b949e; font-size: 13px; }
@@ -50,13 +50,16 @@
      sideways (90°) so the video fills it */
   .fs-exit { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); z-index: 5; width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; font-size: 20px; cursor: pointer; transition: opacity .3s; }
   .fs-exit { display: none; }
+  /* translateZ: own compositing layers. In the rotated fullscreen stage iOS Safari (seen on 14 and 15) drew the WebGL
+     canvas above the overlays whatever their z-index: the exit button and the sound button were invisible. */
+  .fs-exit { transform: translateZ(0); }
   body.pseudo-fs #stage .fs-exit { display: block; }
   #stage.idle-ui .fs-exit { opacity: 0; pointer-events: none; }
   body.pseudo-fs { overflow: hidden; }
   body.pseudo-fs .info, body.pseudo-fs .channels { display: none; }
-  body.pseudo-fs #stage { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; width: 100vw; height: 100vh; height: 100dvh; }
+  body.pseudo-fs #stage { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; width: 100vw; height: var(--app-h, 100vh); height: 100dvh; }
   @media (orientation: portrait) {
-    body.pseudo-fs #stage { right: auto; bottom: auto; top: 50%; left: 50%; width: 100vh; width: 100dvh; height: 100vw; transform: translate(-50%, -50%) rotate(90deg); }
+    body.pseudo-fs #stage { right: auto; bottom: auto; top: 50%; left: 50%; width: var(--app-h, 100vh); width: 100dvh; height: 100vw; transform: translate(-50%, -50%) rotate(90deg); }
   }
 </style>
 </head>
@@ -130,11 +133,16 @@
   // ---- fullscreen: fill the page (rotated while upright, see CSS) ----
   const stage = $('stage');
   const isFull = () => document.body.classList.contains('pseudo-fs');
+  // no dvh before Safari 15.4: 100vh there is taller than the visible page (it ignores the toolbars), which pushed the
+  // rotated stage, and its exit button, under the address bar. --app-h is the visible height (used only without dvh).
+  const setAppH = () => document.documentElement.style.setProperty('--app-h', window.innerHeight + 'px');
+  setAppH(); window.addEventListener('resize', setAppH); window.addEventListener('orientationchange', () => setTimeout(setAppH, 300));
   const relayout = () => requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));  // canvas follows its box
   function enterFull() { document.body.classList.add('pseudo-fs'); relayout(); showUi(); }
   function exitFull() { document.body.classList.remove('pseudo-fs'); relayout(); }
   $('fullBtn').addEventListener('click', () => (isFull() ? exitFull() : enterFull()));
-  $('fsExit').addEventListener('click', (e) => { e.stopPropagation(); exitFull(); });
+  // pointerup as well as click: iOS 14 Safari delivered the touch to the button but never a click (BrowserStack, iPhone 12)
+  for (const t of ['pointerup', 'click']) $('fsExit').addEventListener(t, (e) => { e.stopPropagation(); e.preventDefault(); exitFull(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isFull()) exitFull(); });
   stage.addEventListener('dblclick', () => (isFull() ? exitFull() : enterFull()));
   // the exit button fades out after 3 s; a tap on the picture brings it back

@@ -28,6 +28,8 @@ pub struct AbrConfig {
     pub queue_low_ms: f64,
     pub upgrade_stable_ms: f64,
     pub upgrade_backoff_max_ms: f64,
+    /// With healthy throughput a low buffer is jitter (a late fragment), not a slow link: it must last this long.
+    pub low_buffer_hold_ms: f64,
     pub failed_upgrade_window_ms: f64,
     pub min_switch_interval_ms: f64,
     pub pending_timeout_ms: f64,
@@ -47,6 +49,7 @@ impl Default for AbrConfig {
             queue_low_ms: 300.0,
             upgrade_stable_ms: 9000.0,
             upgrade_backoff_max_ms: 60000.0,
+            low_buffer_hold_ms: 1500.0,
             failed_upgrade_window_ms: 15000.0,
             min_switch_interval_ms: 2500.0,
             pending_timeout_ms: 6000.0,
@@ -72,6 +75,7 @@ pub struct Abr {
     pub buffer_ms: f64,
     pub server_queue_ms: f64,
     stable_since: Option<f64>,
+    low_since: Option<f64>,
     last_switch_ms: f64,
     last_upgrade_ms: Option<f64>,
     pub upgrade_wait_ms: f64,
@@ -93,6 +97,7 @@ impl Abr {
             buffer_ms: 0.0,
             server_queue_ms: 0.0,
             stable_since: None,
+            low_since: None,
             last_switch_ms: f64::NEG_INFINITY,
             last_upgrade_ms: None,
             upgrade_wait_ms: wait,
@@ -228,6 +233,12 @@ impl Abr {
 
     pub fn decide(&mut self, now: f64) -> Option<Decision> {
         self.prune(now);
+        // how long the buffer has been low (tracked on every call, also while a switch is pending)
+        if self.arrival_ratio(now).is_some() && self.buffer_ms < self.cfg.low_buffer_ms {
+            self.low_since.get_or_insert(now);
+        } else {
+            self.low_since = None;
+        }
         if self.pending.is_some() {
             if now - self.last_switch_ms < self.cfg.pending_timeout_ms {
                 return None;
@@ -250,7 +261,12 @@ impl Abr {
 
         // ---- fast downgrade ----
         if cur > 0 {
-            let low_buf = ratio.is_some() && self.buffer_ms < self.cfg.low_buffer_ms;
+            // a low buffer while data still arrives at full rate is network jitter (BrowserStack / mobile links: one
+            // late fragment dips it to ~40 ms at ratio 0.97): a lower tier would not help, the larger jitter buffer does.
+            // Downgrade at once only when throughput is short too, otherwise only if the buffer stays low.
+            let throughput_ok = ratio.map_or(false, |r| r >= self.cfg.healthy_ratio)
+                && self.recent_ratio(now).map_or(true, |r| r >= self.cfg.healthy_ratio);
+            let low_buf = self.low_since.map_or(false, |s| !throughput_ok || now - s >= self.cfg.low_buffer_hold_ms);
             let deficit = ratio.map_or(false, |r| r < self.cfg.deficit_ratio);
             let backlog = self.server_queue_ms > self.cfg.queue_high_ms;
             if low_buf || deficit || backlog {
@@ -368,7 +384,8 @@ mod tests {
         let mut abr = Abr::new(2, AbrConfig::default());
         let t = feed(&mut abr, 0.0, 3.0, 1.0, 500.0, &mut out);
         abr.set_buffer(20.0);
-        let d = abr.decide(t + 10.0).unwrap();
+        assert!(abr.decide(t + 10.0).is_none(), "full throughput: a low buffer must last before it downgrades");
+        let d = abr.decide(t + 10.0 + 1600.0).unwrap();
         assert!(d.to < 2 && d.reason.contains("low-buffer"));
     }
 
@@ -425,6 +442,28 @@ mod tests {
         feed(&mut abr, t, 3.5, 0.8, 60.0, &mut out);
         assert!(out.iter().filter(|d| d.1.reason.starts_with("down")).count() >= 2, "two downgrades: {:?}", out);
         assert_eq!(abr.upgrade_wait_ms, 18000.0);
+    }
+
+    #[test]
+    fn jitter_dip_at_full_throughput_does_not_downgrade_but_a_lasting_one_does() {
+        let mut abr = Abr::new(2, AbrConfig::default());
+        let mut out = vec![];
+        let t = feed(&mut abr, 0.0, 4.0, 1.0, 200.0, &mut out);
+        let t = feed(&mut abr, t, 1.0, 1.0, 40.0, &mut out); // one late fragment
+        assert!(out.is_empty(), "short dip at full rate: {:?}", out);
+        let t = feed(&mut abr, t, 1.0, 1.0, 200.0, &mut out);
+        feed(&mut abr, t, 2.5, 1.0, 40.0, &mut out); // the buffer stays empty
+        assert_eq!(out.len(), 1, "{:?}", out);
+        assert!(out[0].1.reason.contains("low-buffer"));
+    }
+
+    #[test]
+    fn low_buffer_with_short_throughput_downgrades_at_once() {
+        let mut abr = Abr::new(2, AbrConfig::default());
+        let mut out = vec![];
+        let t = feed(&mut abr, 0.0, 4.0, 1.0, 200.0, &mut out);
+        feed(&mut abr, t, 0.6, 0.6, 40.0, &mut out);
+        assert_eq!(out.len(), 1, "{:?}", out);
     }
 
     #[test]

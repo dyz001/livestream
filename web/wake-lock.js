@@ -5,6 +5,7 @@
 //   Safari may refuse it without a user gesture ("NotAllowedError"), so every tap retries.
 // * No API (iOS < 16.4): a silent 1-pixel video. WebKit never keeps the display awake for a *looping* video, so it
 //   is restarted on 'ended' instead of `loop`. Needs a user gesture to start: retried on every tap. Best effort.
+const GESTURES = ['pointerup', 'touchend', 'click', 'keydown'];
 export class ScreenWake {
   constructor({ isPlaying, log = () => {}, baseUrl = import.meta.url }) {
     this.isPlaying = isPlaying; this.log = log; this.baseUrl = baseUrl;
@@ -12,7 +13,9 @@ export class ScreenWake {
     this.state = 'off'; this.lastError = ''; this.retryAt = 0; this.want = false;
     this.api = typeof navigator !== 'undefined' && 'wakeLock' in navigator;
     this.onGesture = () => { if (this.want) { this.retryAt = 0; this.acquire(true); } };
-    for (const t of ['pointerdown', 'touchend', 'keydown']) document.addEventListener(t, this.onGesture, { capture: true, passive: true });
+    // only events that grant user activation: on iOS 26 a request from pointerdown / touchstart is refused
+    // (NotAllowedError) and, still pending, blocked the touchend retry. The Cocos canvas gets no click at all.
+    for (const t of GESTURES) document.addEventListener(t, this.onGesture, { capture: true, passive: true });
     this.timer = setInterval(() => this.tick(), 1000);
   }
   tick() {
@@ -60,7 +63,7 @@ export class ScreenWake {
   set(s) { if (s !== this.state) { const was = this.state; this.state = s; if (s === 'held' || s === 'video') this.log('屏幕常亮: 已开启' + (s === 'video' ? ' (静音视频)' : ''), 'ok'); else if (was === 'held' || was === 'video') this.log('屏幕常亮: 已释放'); } }
   destroy() {
     clearInterval(this.timer); this.want = false; this.release();
-    for (const t of ['pointerdown', 'touchend', 'keydown']) document.removeEventListener(t, this.onGesture, { capture: true });
+    for (const t of GESTURES) document.removeEventListener(t, this.onGesture, { capture: true });
     if (this.video) { this.video.remove(); this.video = null; }
   }
 }
