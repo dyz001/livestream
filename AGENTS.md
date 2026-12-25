@@ -1,6 +1,6 @@
 # AGENTS.md — live-stream 项目接手指南（给 AI Agent / 开发者）
 
-> 本文件是仓库入口：先读这里，再按需读 [OPERATIONS.md](OPERATIONS.md)（完整操作/排障）、[COCOS.md](COCOS.md)（Cocos 3.8.8 单 WebGL 上下文接入详解）、[README.md](README.md)（方案原理、协议、调优数据）。
+> 本文件是仓库入口：先读这里，再按需读 [OPERATIONS.md](OPERATIONS.md)（完整操作/排障；与 LAG_FIXES.md 一样只在本地，不入库：GitHub 仓库是公开的，任何 IP、域名、云项目、服务器路径、测试记录都不要提交）、[COCOS.md](COCOS.md)（Cocos 3.8.8 单 WebGL 上下文接入详解）、[README.md](README.md)（方案原理、协议、调优数据）。
 > 项目根目录（Windows）：`D:\path\to\live-stream`。命令默认在 PowerShell、项目根目录执行。
 
 ## 1. 项目定位与核心架构

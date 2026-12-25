@@ -28,3 +28,7 @@ docker-compose.yml
 media-converted
 media-server/
 media-server-1080/
+
+# local-only notes (repo is public): ops records, device tests, server details
+LAG_FIXES.md
+OPERATIONS.md
