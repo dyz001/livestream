@@ -58,7 +58,6 @@
   @media (orientation: portrait) {
     body.pseudo-fs #stage { right: auto; bottom: auto; top: 50%; left: 50%; width: 100vh; width: 100dvh; height: 100vw; transform: translate(-50%, -50%) rotate(90deg); }
   }
-  #keepAwake { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; left: 0; top: 0; }
 </style>
 </head>
 <body>
@@ -71,7 +70,6 @@
   <button id="fsExit" class="fs-exit" title="退出全屏" aria-label="退出全屏">✕</button>
 </div>
 <!-- keeps the screen on where the Wake Lock API is missing or does not work (iOS Safari before 18.4) -->
-<video id="keepAwake" src="keepawake.mp4" muted playsinline loop preload="auto"></video>
 <div class="info">
   <div class="item"><i id="liveDot" class="dot"></i><b id="liveText">连接中…</b></div>
   <div class="item"><span>频道</span><b id="chName">-</b></div>
@@ -144,25 +142,7 @@
   function showUi() { stage.classList.remove('idle-ui'); clearTimeout(uiTimer); uiTimer = setTimeout(() => stage.classList.add('idle-ui'), 3000); }
   stage.addEventListener('pointerdown', showUi);
 
-  // ---- keep the screen awake while the page is open and visible ----
-  let lock = null;
-  const ka = $('keepAwake');
-  async function keepAwake() {
-    if (document.hidden) return;
-    if ('wakeLock' in navigator && !lock) {
-      try { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => { lock = null; }); } catch (e) { lock = null; }
-    }
-    // fallback (and belt and braces on iOS, where the API exists in older Safari but does not hold in a tab):
-    // a silent looping 1-pixel video; play() needs a user gesture, so this is retried on every tap
-    if (!lock || /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
-      if (ka.paused) ka.play().catch(() => {});
-    }
-  }
-  keepAwake();
-  document.addEventListener('visibilitychange', () => { if (document.hidden) ka.pause(); else keepAwake(); });
-  window.addEventListener('pageshow', keepAwake);
-  document.addEventListener('pointerdown', keepAwake, { capture: true });
-  document.addEventListener('keydown', keepAwake);
+  // screen stays on while playing: web/wake-lock.js (used by player.js)
 
   setInterval(() => {
     const L = window.__live; if (!L) return;

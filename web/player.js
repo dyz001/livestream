@@ -1,6 +1,7 @@
 // Main thread: WebGL rendering + audio + A/V clock + UI. All network/demux/ABR/QoE work is in worker.js (Rust/WASM).
 import { VideoPipeline, WebGLRenderer, startWorker, MODULE_WORKERS } from './webgl-renderer.js';
 import { AudioPlayer } from './audio-player.js';
+import { ScreenWake } from './wake-lock.js';
 
 const $ = (id) => document.getElementById(id);
 let TIME_ORIGIN = performance.timeOrigin || Date.now() - performance.now(); // no timeOrigin before Safari 15
@@ -415,6 +416,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) enterBackground(); else leaveBackground();
 });
 window.addEventListener('pagehide', enterBackground);
+// keep the screen on while the video is really playing (live, visible, a frame drawn in the last 5 s)
+const wake = new ScreenWake({ isPlaying: () => !bgPaused && st.ws === 'open' && st.firstFrameAt !== null && performance.now() - st.lastRenderAt < 5000, log: logLine });
 window.addEventListener('pageshow', () => { if (!document.hidden) leaveBackground(); });
 
 // ------------------------------------------------------------------ start
@@ -443,4 +446,4 @@ window.addEventListener('pageshow', () => { if (!document.hidden) leaveBackgroun
 })();
 
 // debug handle for automated tests / devtools
-window.__live = { st, video, audio, clock, renderer, get decoderMode() { return decoderMode; } };
+window.__live = { st, video, audio, clock, renderer, wake, get decoderMode() { return decoderMode; } };
