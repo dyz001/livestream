@@ -112,6 +112,13 @@ let pendingInitAudio = null;
 worker.onmessage = (e) => {
   const m = e.data;
   switch (m.type) {
+    case 'fatal': {
+      reportError('worker', 'WASM core crashed: ' + m.msg);
+      let last = 0; try { last = Number(sessionStorage.getItem('ls-fatal-reload') || 0); } catch {}
+      if (Date.now() - last > 60000) { try { sessionStorage.setItem('ls-fatal-reload', String(Date.now())); } catch {} setTimeout(() => location.reload(), 1500); }
+      else showError('播放器出错，请刷新页面。');
+      break;
+    }
     case 'ready': logLine('Rust WASM core v' + m.version + ' ready; renderer=' + renderer.describe()); break;
     case 'status':
       st.ws = m.ws; if (m.host) st.wsHost = m.host; // the host the video actually comes from (direct or Cloudflare)
@@ -140,6 +147,7 @@ worker.onmessage = (e) => {
     case 'reset':
       logLine('reset: ' + m.reason, 'warn');
       video.reset(); audio.flush(); clock.reset(); st.bufEma = null;
+      st.latencyMs = NaN; st.highLatSince = 0; // no stale value while reconnecting / paused (it would also re-trigger relive)
       break;
     case 'control': onControl(m.msg); break;
     case 'abr': logLine('ABR -> ' + TIER_NAMES[m.to] + '  ' + m.reason, 'abr'); if (st.tier !== null && m.to < st.tier) bumpTarget('ABR 降档'); break;
@@ -419,6 +427,7 @@ window.addEventListener('pagehide', enterBackground);
 // keep the screen on while the video is really playing (live, visible, a frame drawn in the last 5 s)
 const wake = new ScreenWake({ isPlaying: () => !bgPaused && st.ws === 'open' && st.firstFrameAt !== null && performance.now() - st.lastRenderAt < 5000, log: logLine });
 window.addEventListener('pageshow', () => { if (!document.hidden) leaveBackground(); });
+if (document.hidden) enterBackground(); // opened in a background tab: no visibilitychange until it is shown
 
 // ------------------------------------------------------------------ start
 (() => {
@@ -441,6 +450,8 @@ window.addEventListener('pageshow', () => { if (!document.hidden) leaveBackgroun
     const urls = token && !wsParam && /^wss:\/\/[\w.-]+(:\d+)?\/ws$/.test(direct || '') ? [direct + chQ, wsUrl] : [wsUrl];
     if (urls.length > 1) logLine('直连 ' + urls[0] + ' (不经 Cloudflare)，失败时改用 ' + wsUrl);
     worker.postMessage({ type: 'start', url: urls[0], urls, tier, t0, sessionId, token });
+    // the start cap for CPU decoding: onBackend only runs on a later switch, not for the backend picked at startup
+    if (video.backend === 'wasm') setMaxTier(Math.min(st.maxTier, WASM_START_MAX_TIER), 'WASM 软解起始上限');
   });
   logLine('session ' + sessionId.slice(0, 8) + ' -> ' + wsUrl + '  (静音自动播放，点击画面开启声音)');
 })();

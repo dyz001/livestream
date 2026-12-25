@@ -461,7 +461,8 @@ fn parse_traf(b: &[u8], moof_start: usize, mdat_body: Option<usize>, traf: &BoxR
             } else {
                 0
             };
-            if data_pos + size > b.len() {
+            // checked: usize is 32-bit on wasm32 and release builds wrap, so a huge size could pass a plain `+`
+            if data_pos.checked_add(size).map_or(true, |end| end > b.len()) {
                 return Err(format!("sample data out of range ({}+{} > {})", data_pos, size, b.len()));
             }
             let is_keyframe = match kind {

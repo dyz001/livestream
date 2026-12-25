@@ -117,14 +117,14 @@ export class AudioPlayer {
   }
 
   onSoft(m) {
-    if (m.gen !== this.softGen) return;
+    if (m.gen !== this.softGen && m.gen !== -1) return; // -1: the worker itself failed to load (createSoftWorker onerror)
     if (m.type === 'pcm') {
       this.softDecodeMs.push(m.decodeMs); if (this.softDecodeMs.length > 100) this.softDecodeMs.shift();
       this.onPcm(m.pts, m.l, m.r, m.rate);
     } else if (m.type === 'error') {
       this.onError('wasm audio decoder: ' + m.message);
       this.softReady = false;
-      if (m.fatal && this.soft) { this.soft.terminate(); this.soft = null; }
+      if (m.fatal && this.soft) { this.soft.terminate(); this.soft = null; this.softRetryAt = performance.now() + 5000; }
     }
   }
 
@@ -139,7 +139,10 @@ export class AudioPlayer {
   decode(s) {
     if (!this.config) return;
     if (this.backend === 'wasm') {
-      if (!this.softReady) this.configureSoft(this.config);
+      if (!this.softReady) {
+        if (performance.now() < (this.softRetryAt || 0)) return; // the worker failed to load: retry every 5 s, not per sample
+        this.configureSoft(this.config);
+      }
       this.soft.postMessage({ type: 'sample', gen: this.softGen, pts: s.pts, data: s.data });
       return;
     }

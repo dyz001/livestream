@@ -203,6 +203,9 @@ impl Abr {
             self.upgrade_wait_ms = (self.upgrade_wait_ms * 2.0).min(self.cfg.upgrade_backoff_max_ms);
         }
         t = t.min(self.max_tier);
+        if t == self.current && self.pending.map_or(false, |p| p > self.current) {
+            self.pending = None; // an upgrade the old connection never delivered: we rejoin at `current`, do not wait for it
+        }
         if t != self.current {
             self.commit(t, now, if relive { "down: rejoin after network backlog" } else { "rejoin at pending tier" });
         }
@@ -260,6 +263,7 @@ impl Abr {
                 if let Some(up) = self.last_upgrade_ms {
                     if now - up < self.cfg.failed_upgrade_window_ms {
                         self.upgrade_wait_ms = (self.upgrade_wait_ms * 2.0).min(self.cfg.upgrade_backoff_max_ms);
+                        self.last_upgrade_ms = None; // one failed upgrade doubles the wait once, not once per step down
                     }
                 }
                 let reason = format!(
@@ -407,6 +411,19 @@ mod tests {
         // mid tier immediately starves -> downgrade within the failed-upgrade window -> wait doubles
         feed(&mut abr, t, 4.0, 0.5, 100.0, &mut out);
         assert_eq!(out.last().unwrap().1.to, 0);
+        assert_eq!(abr.upgrade_wait_ms, 18000.0);
+    }
+
+    #[test]
+    fn failed_upgrade_doubles_wait_once() {
+        let mut abr = Abr::new(1, AbrConfig::default());
+        let mut out = vec![];
+        let t = feed(&mut abr, 0.0, 12.0, 1.0, 500.0, &mut out);
+        assert_eq!(out.last().unwrap().1.to, 2);
+        // the new tier starves: two steps down inside the failed-upgrade window must double the wait only once
+        let t = feed(&mut abr, t, 3.5, 0.8, 60.0, &mut out);
+        feed(&mut abr, t, 3.5, 0.8, 60.0, &mut out);
+        assert!(out.iter().filter(|d| d.1.reason.starts_with("down")).count() >= 2, "two downgrades: {:?}", out);
         assert_eq!(abr.upgrade_wait_ms, 18000.0);
     }
 

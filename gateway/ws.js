@@ -41,7 +41,7 @@ function sendFrame(socket, opcode, payload) {
 /** Incremental parser for client->server (masked) frames. onMessage(opcode, payload) */
 function createParser(onMessage, maxLen = 1 << 20) {
   let buf = Buffer.alloc(0);
-  let fragments = null, fragOp = 0;
+  let fragments = null, fragOp = 0, fragLen = 0;
   return (chunk) => {
     buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
     for (;;) {
@@ -59,9 +59,10 @@ function createParser(onMessage, maxLen = 1 << 20) {
       buf = buf.subarray(off + len);
       if (op === 0) { // continuation
         if (!fragments) continue;
-        fragments.push(payload);
+        fragments.push(payload); fragLen += payload.length;
+        if (fragLen > maxLen) throw new Error('client message too large');
         if (fin) { const all = Buffer.concat(fragments); fragments = null; onMessage(fragOp, all); }
-      } else if (!fin && op < 8) { fragments = [payload]; fragOp = op; }
+      } else if (!fin && op < 8) { fragments = [payload]; fragOp = op; fragLen = payload.length; }
       else onMessage(op, payload);
     }
   };

@@ -86,6 +86,7 @@ function register(key, title) {
   if (!key) throw new Error('key required');
   let r = registry.find((x) => x.key === key);
   if (!r) {
+    if (channels.size >= MAX_CHANNELS) throw new Error('too many channels');
     let n = 1;
     while (registry.some((x) => x.name === 'ch' + String(n).padStart(2, '0')) || channels.has('ch' + String(n).padStart(2, '0'))) n++;
     r = { name: 'ch' + String(n).padStart(2, '0'), key, title, createdAt: Date.now() };
@@ -244,7 +245,9 @@ class Client {
     this.throttleKbps = 0; this.budget = 0; this.lastTick = Date.now();
     this.sentBytes = 0; this.sentRate = []; this.dropped = 0; this.switches = 0;
     this.connectedAt = Date.now(); this.sessionId = null; this.qoe = null; this.qoeAt = 0; this.closed = false;
-    socket.on('data', createParser((op, payload) => this.onFrame(op, payload)));
+    this.lastMsgAt = Date.now(); // any frame from the client (the player pings every 1 s); see the idle sweep
+    const parse = createParser((op, payload) => { this.lastMsgAt = Date.now(); this.onFrame(op, payload); });
+    socket.on('data', (chunk) => { try { parse(chunk); } catch (e) { log('[ws] client ' + this.id + ' dropped: ' + e.message); socket.destroy(); this.close(); } });
     socket.on('drain', () => this.flush());
     socket.on('close', () => this.close());
     socket.on('error', () => this.close());
@@ -382,6 +385,7 @@ class Client {
     if (op !== 0x1) return;
     let msg;
     try { msg = JSON.parse(payload.toString('utf8')); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
     switch (msg.type) {
       case 'switch': {
         const to = Number(msg.tier);
@@ -496,6 +500,11 @@ setInterval(() => {
   }
 }, 1000).unref();
 setInterval(() => { const now = Date.now(); for (const c of clients) c.tick(now); }, 20).unref();
+const CLIENT_IDLE_MS = Number(process.env.CLIENT_IDLE_MS || 20000);
+setInterval(() => {
+  const now = Date.now();
+  for (const c of clients) if (now - c.lastMsgAt > CLIENT_IDLE_MS) { log('[ws] client ' + c.id + ' silent ' + Math.round((now - c.lastMsgAt) / 1000) + 's: dropped'); c.socket.destroy(); c.close(); }
+}, 5000).unref();
 
 // ---------------------------------------------------------------- HTTP
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.ts': 'text/plain; charset=utf-8', '.map': 'application/json', '.mp4': 'video/mp4' };
@@ -507,7 +516,8 @@ function sendJson(res, code, obj) {
 }
 
 function serveStatic(req, res, pathname) {
-  let rel = decodeURIComponent(pathname);
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { res.writeHead(400); return res.end('bad request'); }
   if (rel.endsWith('/')) rel += 'index.html';
   const file = path.resolve(WEB_ROOT, '.' + rel);
   if (!file.startsWith(WEB_ROOT)) { res.writeHead(403); return res.end('forbidden'); }
@@ -536,6 +546,12 @@ function readBody(req, limit, cb) {
 }
 
 function handler(req, res) {
+  try { route(req, res); }
+  catch (e) { log('[http] ' + req.method + ' ' + String(req.url).slice(0, 120) + ': ' + e.message); if (!res.headersSent) { res.writeHead(500); res.end(); } else res.destroy(); }
+}
+function route(req, res) {
+  // the raw target must be a plain path: WHATWG URL turns '\\' into '/', which would slip '/ingest\\...' past nginx's /ingest/ block
+  if (typeof req.url !== 'string' || req.url[0] !== '/' || req.url[1] === '/' || req.url.indexOf('\\') >= 0) { res.writeHead(400); return res.end('bad request'); }
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type', 'Access-Control-Allow-Methods': 'GET,POST' }); return res.end(); }
@@ -594,7 +610,9 @@ function handler(req, res) {
 }
 
 function onUpgrade(req, socket) {
-  const url = new URL(req.url, 'http://localhost');
+  let url;
+  try { if (req.url[0] !== '/' || req.url.indexOf('\\') >= 0) throw new Error('bad path'); url = new URL(req.url, 'http://localhost'); }
+  catch { socket.destroy(); return; }
   if (url.pathname !== '/ws') { socket.destroy(); return; }
   if (!acceptUpgrade(req, socket)) return;
   const c = new Client(socket, req, url);

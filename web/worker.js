@@ -6,6 +6,9 @@ let TIME_ORIGIN = performance.timeOrigin || Date.now() - performance.now(); // n
 // re-anchor on the wall clock, or a page back from the background shows a negative latency of minus the sleep time.
 const nowAbs = () => { const t = TIME_ORIGIN + performance.now(), w = Date.now(); if (w - t > 1000) { TIME_ORIGIN += w - t; return w; } return t; };
 let lastDecoders = '';
+// early: 'quality' / 'maxTier' that arrive before the Player exists (during init), replayed once it does.
+// everOpened[i]: urls[i] has connected in this session (then failed opens are an outage, not a block). broken: WASM trapped.
+const early = {}; const everOpened = []; let broken = false, lastPktErrAt = 0, pktErrCount = 0;
 let player = null, ws = null, cfg = null, urlIdx = 0, failedOpens = 0, sessionId = '', reconnectDelay = 500, throttleKbps = 0, lastQoeSent = 0;
 const post = (m, transfer) => self.postMessage(m, transfer || []);
 // uncaught errors (timers, socket callbacks) also go to the gateway log, which is the only place to see them on a phone
@@ -17,6 +20,9 @@ self.addEventListener('error', (e) => { try { event('error', { where: 'uncaught'
 // in network queues (bufferbloat) that the gateway cannot see. Exposed as a metric (stats.rttInflationMs) only: in
 // A/B runs under tc shaping it did not make the ABR react faster, and RTT spikes (Wi-Fi power save, busy worker)
 // would risk false downgrades.
+// the gateway's base URL: this file, or its classic copy one level down in pkg-legacy/ (Safari <= 14)
+const API_BASE = new URL(/\/pkg-legacy\/[^/]*$/.test(self.location.pathname) ? '../' : './', self.location.href);
+const postTelemetry = (msg) => fetch(new URL('api/telemetry', API_BASE).href, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(msg) }).catch(() => {});
 const syncSamples = [];          // {rtt, offset}, newest last
 let paused = false; // page in the background: no stream at all (iOS would freeze us anyway)
 let pingTimer = 0, pingCount = 0, minRtt = Infinity, rttInflation = 0;
@@ -66,11 +72,12 @@ function send(obj) {
 }
 function event(name, detail) {
   const msg = { type: 'event', sessionId, event: name, detail: detail === undefined ? null : detail };
-  if (!send(msg)) fetch('api/telemetry', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(msg) }).catch(() => {});
+  if (!send(msg)) postTelemetry(msg);
 }
 
 self.onmessage = async (e) => {
   const m = e.data;
+  if (broken && m.type !== 'event' && m.type !== 'error') return; // the Player trapped: nothing else is safe to call
   try {
     switch (m.type) {
       case 'start':
@@ -78,11 +85,12 @@ self.onmessage = async (e) => {
         await init();
         player = new Player(m.t0, m.tier);
         post({ type: 'ready', version: core_version() });
+        for (const k of ['quality', 'maxTier']) if (early[k]) { const d = early[k]; delete early[k]; self.onmessage({ data: d }); }
         connect();
         setInterval(tick, 500);
         break;
       case 'quality':
-        if (!player) return;
+        if (!player) { early.quality = m; return; }
         if (m.value === 'auto') { player.set_auto(true); event('quality', { mode: 'auto' }); }
         else {
           const t = Number(m.value);
@@ -99,10 +107,10 @@ self.onmessage = async (e) => {
         break;
       case 'render':
         if (!player) return;
+        if (m.firstFrameAt) player.qoe_first_frame(m.firstFrameAt); // first: the report below would stamp its own (later) time
         player.qoe_render_report(nowAbs(), m.rendered, m.dropped, m.driftMs, m.bufferMs, m.stalled, m.latencyMs, m.clockMode);
         if (m.targetMs) player.set_target_buffer(m.targetMs);
         if (m.decodeLat && m.decodeLat.length) player.qoe_decode_latencies(new Float64Array(m.decodeLat));
-        if (m.firstFrameAt) player.qoe_first_frame(m.firstFrameAt);
         if (m.vdec) player.qoe_set_decoders(m.vdec, m.adec || 'none');
         break;
       case 'decoders': {
@@ -113,7 +121,7 @@ self.onmessage = async (e) => {
         break;
       }
       case 'maxTier':
-        if (!player) return;
+        if (!player) { early.maxTier = m; return; }
         player.set_max_tier(m.tier);
         event('decode_limit', { maxTier: m.tier, reason: m.reason });
         break;
@@ -139,7 +147,12 @@ self.onmessage = async (e) => {
       }
       case 'pause':
         paused = true;
-        if (ws) ws.close(); // onclose sees `paused`: no reconnect
+        if (ws) { // like relive: do not wait for a close handshake that may sit behind queued media
+          const old = ws, closed = old.onclose;
+          old.onmessage = null; old.onclose = null;
+          try { old.close(); } catch (e) { /* ignore */ }
+          closed(); // sees `paused`: no reconnect
+        }
         break;
       case 'resume':
         if (!paused) break;
@@ -176,7 +189,7 @@ function setNetq(kbps) {
 }
 
 function connect() {
-  if (paused || ws) return;
+  if (paused || ws || broken) return;
   // join at the tier ABR wants, not the one still arriving (a pending downgrade waits behind queued data);
   // after a latency reconnect also one tier lower
   const tier = player.rejoin_tier(nowAbs(), reliveNext); reliveNext = false;
@@ -188,14 +201,14 @@ function connect() {
   ws = cfg.token ? new WebSocket(url, ['lsauth.' + cfg.token]) : new WebSocket(url); // token: see gateway/ws.js acceptUpgrade
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
-    opened = true; failedOpens = 0;
+    opened = true; failedOpens = 0; everOpened[urlIdx] = true;
     reconnectDelay = 500;
     player.qoe_ws_open(nowAbs());
     post({ type: 'status', ws: 'open', connectMs: nowAbs() - t0, host: base.replace(/^wss?:\/\/([^/?]+).*/, '$1') });
     if (throttleKbps) send({ type: 'throttle', kbps: throttleKbps });
     resetJitter(true);
     startPings();
-    if (!player.is_auto()) send({ type: 'switch', tier: player.current_tier(), reason: 'manual-reconnect' });
+    if (!player.is_auto()) send({ type: 'switch', tier, reason: 'manual-reconnect' }); // the tier asked for (current_tier() may still be the old one)
   };
   const sock = ws;
   ws.onmessage = (ev) => { if (typeof ev.data !== 'string') deliver(sock, new Uint8Array(ev.data)); };
@@ -207,7 +220,8 @@ function connect() {
       post({ type: 'reset', reason: 'paused (background)' });
       return;
     }
-    if (!opened && cfg.urls && urlIdx < cfg.urls.length - 1 && ++failedOpens >= 2) {
+    // switch host for good only if this one never connected (blocked); after it worked, failures are an outage
+    if (!opened && cfg.urls && urlIdx < cfg.urls.length - 1 && !everOpened[urlIdx] && ++failedOpens >= 2) {
       urlIdx++; failedOpens = 0; reconnectDelay = 200;
       event('ws-fallback', { from: base, to: cfg.urls[urlIdx] });
       post({ type: 'log', level: 'warn', msg: '无法连接 ' + base + '，改用 ' + cfg.urls[urlIdx] });
@@ -222,6 +236,7 @@ function connect() {
 }
 
 function onPacket(u8) {
+  if (broken) return;
   let evs;
   const now = nowAbs();
   onMediaArrival(u8, now);
@@ -230,8 +245,23 @@ function onPacket(u8) {
     // report the original error first: if the Rust code trapped (a panic / out of memory), the Player stays borrowed
     // and every later call throws "recursive use of an object", which would hide this one
     const msg = String(err) + (err && err.stack ? ' @ ' + String(err.stack).split('\n').slice(0, 3).join(' | ') : '');
-    post({ type: 'log', level: 'warn', msg: 'packet: ' + msg });
-    event('error', { where: 'push_packet', msg: msg.slice(0, 400), len: u8.length, type: u8[0] });
+    // a trap (panic / out of memory) leaves the WASM Player unusable: stop and let the page start over
+    if ((typeof WebAssembly !== 'undefined' && err instanceof WebAssembly.RuntimeError) || /recursive use of an object|unreachable/.test(msg)) {
+      broken = true;
+      event('error', { where: 'push_packet', fatal: true, msg: msg.slice(0, 400), len: u8.length, type: u8[0] });
+      if (ws) { ws.onmessage = null; ws.onclose = null; try { ws.close(); } catch {} ws = null; }
+      clearInterval(pingTimer);
+      post({ type: 'fatal', msg: msg.slice(0, 300) });
+      return;
+    }
+    pktErrCount++; // a bad packet: report at most one every 5 s (with the count), keep playing
+    const t = nowAbs();
+    if (t - lastPktErrAt > 5000) {
+      lastPktErrAt = t;
+      post({ type: 'log', level: 'warn', msg: 'packet: ' + msg });
+      event('error', { where: 'push_packet', msg: msg.slice(0, 400), len: u8.length, type: u8[0], count: pktErrCount });
+      pktErrCount = 0;
+    }
     try { player.qoe_error(String(err)); } catch {}
     return;
   }
@@ -252,7 +282,7 @@ function onControl(j) {
 }
 
 function tick() {
-  if (!player) return;
+  if (!player || broken) return;
   const now = nowAbs();
   if (player.is_auto() && ws && ws.readyState === 1) {
     const to = player.abr_decide(now);
@@ -269,6 +299,6 @@ function tick() {
   if (now - lastQoeSent >= 5000) {
     lastQoeSent = now;
     const msg = { type: 'qoe', sessionId, data: JSON.parse(snap) };
-    if (!send(msg)) fetch('api/telemetry', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(msg) }).catch(() => {});
+    if (!send(msg)) postTelemetry(msg);
   }
 }
